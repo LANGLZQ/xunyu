@@ -49,9 +49,6 @@ class CoreTest(unittest.TestCase):
         self.assertEqual(sanitize_filename('a/b:c*.txt'), "a_b_c_.txt")
         self.assertEqual(human_size(1536), "1.5 KB")
 
-if __name__ == "__main__":
-    unittest.main()
-
 class V12Test(unittest.TestCase):
     def test_scheduler_windows(self):
         from datetime import datetime
@@ -145,3 +142,294 @@ class V12Test(unittest.TestCase):
                     dl.run(threading.Event(), threading.Event()), "failed")
         finally:
             srv.shutdown()
+
+# ---------------- v1.3：HLS / FTP（学 Gopeed 2.0） ----------------
+
+HLS_SEGMENTS = {
+    "/hi/a.ts": b"AAAA" * 100,
+    "/shared/b.ts": b"BBBB" * 100,
+    "/c.ts": b"CCCC" * 100,
+    "/hi/d.ts": b"DDDD" * 100,
+    "/lo/x.ts": b"XXXX" * 100,
+    "/live/s1.ts": b"LIVE1" * 50,
+    "/live/s2.ts": b"LIVE2" * 50,
+}
+
+class HlsHandler(BaseHTTPRequestHandler):
+    flaky_hits = 0
+    def log_message(self, *a): pass
+    def _send(self, body, ctype="application/vnd.apple.mpegurl"):
+        if isinstance(body, str):
+            body = body.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path == "/master.m3u8":
+            self._send(
+                "#EXTM3U\n"
+                '#EXT-X-STREAM-INF:BANDWIDTH=400000,CODECS="avc1.4d401f,mp4a.40.2",RESOLUTION=640x360\n'
+                "lo/index.m3u8\n"
+                '#EXT-X-STREAM-INF:BANDWIDTH=2500000,CODECS="avc1.640028,mp4a.40.2",RESOLUTION=1920x1080\n'
+                "hi/index.m3u8\n")
+        elif path == "/hi/index.m3u8":
+            self._send(
+                "#EXTM3U\n#EXT-X-TARGETDURATION:4\n"
+                "#EXTINF:4.0,\na.ts\n"
+                "#EXTINF:4.0,\n../shared/b.ts\n"
+                "#EXTINF:4.0,\n/c.ts\n"
+                "#EXTINF:4.0,\nd.ts?token=abc\n"
+                "#EXT-X-ENDLIST\n")
+        elif path == "/lo/index.m3u8":
+            self._send("#EXTM3U\n#EXTINF:4.0,\nx.ts\n#EXT-X-ENDLIST\n")
+        elif path == "/enc.m3u8":
+            self._send(
+                "#EXTM3U\n"
+                '#EXT-X-KEY:METHOD=AES-128,URI="key.bin"\n'
+                "#EXTINF:4.0,\na.ts\n#EXT-X-ENDLIST\n")
+        elif path == "/live.m3u8":
+            self._send(
+                "#EXTM3U\n#EXT-X-TARGETDURATION:4\n"
+                "#EXTINF:4.0,\nlive/s1.ts\n"
+                "#EXTINF:4.0,\nlive/s2.ts\n")  # 无 ENDLIST = 直播
+        elif path in HLS_SEGMENTS:
+            if path == "/hi/d.ts":
+                HlsHandler.flaky_hits += 1
+                if HlsHandler.flaky_hits == 1:
+                    self.send_response(500); self.end_headers(); return
+            self._send(HLS_SEGMENTS[path], "video/mp2t")
+        else:
+            self.send_response(404); self.end_headers()
+
+
+class V13HlsTest(unittest.TestCase):
+    def setUp(self):
+        HlsHandler.flaky_hits = 0
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), HlsHandler)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.srv.server_port}"
+    def tearDown(self):
+        self.srv.shutdown(); self.srv.server_close()
+
+    def test_master_picks_highest_and_merges_in_order(self):
+        from app.core.hls import HlsDownloader
+        with tempfile.TemporaryDirectory() as d:
+            dl = HlsDownloader(f"{self.base}/master.m3u8", d, threads=4)
+            self.assertEqual(
+                dl.run(threading.Event(), threading.Event()), "completed")
+            out = Path(d, "master.ts")
+            self.assertTrue(out.exists())
+            expected = (HLS_SEGMENTS["/hi/a.ts"] + HLS_SEGMENTS["/shared/b.ts"]
+                        + HLS_SEGMENTS["/c.ts"] + HLS_SEGMENTS["/hi/d.ts"])
+            self.assertEqual(out.read_bytes(), expected)  # 最高码率、相对URL、顺序
+            self.assertGreaterEqual(HlsHandler.flaky_hits, 2)  # 分片重试生效
+            self.assertFalse(Path(str(out) + ".xyhls").exists())  # 临时分片已清
+
+    def test_encrypted_hls_fails_clearly(self):
+        from app.core.hls import HlsDownloader
+        states = []
+        with tempfile.TemporaryDirectory() as d:
+            dl = HlsDownloader(f"{self.base}/enc.m3u8", d,
+                               state_cb=lambda s, m: states.append((s, m)))
+            self.assertEqual(
+                dl.run(threading.Event(), threading.Event()), "failed")
+            self.assertTrue(any("加密" in m and "AES-128" in m
+                                for _s, m in states))
+            self.assertEqual(list(Path(d).glob("*.ts")), [])  # 不假装下出文件
+
+    def test_live_hls_snapshot(self):
+        from app.core.hls import HlsDownloader
+        states = []
+        with tempfile.TemporaryDirectory() as d:
+            dl = HlsDownloader(f"{self.base}/live.m3u8", d,
+                               state_cb=lambda s, m: states.append((s, m)))
+            self.assertEqual(
+                dl.run(threading.Event(), threading.Event()), "completed")
+            self.assertEqual(
+                Path(d, "live.ts").read_bytes(),
+                HLS_SEGMENTS["/live/s1.ts"] + HLS_SEGMENTS["/live/s2.ts"])
+            self.assertTrue(any("直播" in m and "快照" in m
+                                for _s, m in states))
+
+    def test_playlist_parsing_units(self):
+        from app.core.hls import (parse_master_playlist, parse_media_playlist,
+                                  pick_best_variant)
+        vs = parse_master_playlist(
+            '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100,CODECS="a,b"\nlo.m3u8\n'
+            '#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=900\nhi.m3u8\n',
+            "http://e.com/v/master.m3u8")
+        self.assertEqual(pick_best_variant(vs).uri, "http://e.com/v/hi.m3u8")
+        pl = parse_media_playlist(
+            '#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n'
+            '#EXTINF:2,\n#EXT-X-BYTERANGE:100@0\nseg.m4s\n'
+            '#EXTINF:2,\n#EXT-X-BYTERANGE:50\nseg.m4s\n#EXT-X-ENDLIST\n',
+            "http://e.com/v/index.m3u8")
+        self.assertFalse(pl.is_live)
+        self.assertEqual(pl.init_uri, "http://e.com/v/init.mp4")
+        self.assertEqual([s.byte_range for s in pl.segments],
+                         [(0, 100), (100, 50)])
+        none_key = parse_media_playlist(
+            "#EXTM3U\n#EXT-X-KEY:METHOD=NONE\n#EXTINF:2,\na.ts\n#EXT-X-ENDLIST\n",
+            "http://e.com/")
+        self.assertEqual(none_key.encrypted_method, "")
+
+
+class FakeFtp:
+    """假 FTP 对象：记录登录/续传偏移，按 rest 偏移供数据。"""
+    def __init__(self, data, rest_ok=True, login_error=None):
+        self.data = data
+        self.rest_ok = rest_ok
+        self.login_error = login_error
+        self.login_args = None
+        self.cwd_args = []
+        self.rest_seen = []
+    def connect(self, host, port, timeout=None):
+        self.host, self.port = host, port
+        return "220 fake"
+    def login(self, user="", passwd=""):
+        self.login_args = (user, passwd)
+        if self.login_error:
+            raise self.login_error
+        return "230 ok"
+    def set_pasv(self, val): pass
+    def voidcmd(self, cmd): return "200 ok"
+    def cwd(self, path): self.cwd_args.append(path); return "250 ok"
+    def size(self, name): return len(self.data)
+    def retrbinary(self, cmd, callback, blocksize=8192, rest=None):
+        self.rest_seen.append(rest)
+        if rest and not self.rest_ok:
+            import ftplib as _f
+            raise _f.error_perm("504 REST not supported")
+        body = self.data[rest or 0:]
+        for i in range(0, len(body), 1000):
+            callback(body[i:i + 1000])
+        return "226 done"
+    def quit(self): pass
+    def close(self): pass
+
+
+class V13FtpTest(unittest.TestCase):
+    def test_parse_ftp_url(self):
+        from app.core.ftp_downloader import parse_ftp_url
+        t, err = parse_ftp_url("ftp://ftp.example.com/pub/file.zip")
+        self.assertEqual(err, "")
+        self.assertEqual((t.host, t.port, t.username, t.remote_dir, t.filename),
+                         ("ftp.example.com", 21, "anonymous", "/pub", "file.zip"))
+        t, err = parse_ftp_url(
+            "ftp://user%40corp:p%40ss@host.example:2121/a%20b/%E6%96%87%E4%BB%B6.iso")
+        self.assertEqual(err, "")
+        self.assertEqual((t.username, t.password, t.port, t.filename),
+                         ("user@corp", "p@ss", 2121, "文件.iso"))
+        for bad in ("ftp://host.example/dir/", "ftp:///file.zip",
+                    "http://host.example/file.zip"):
+            t, err = parse_ftp_url(bad)
+            self.assertIsNone(t); self.assertTrue(err)
+
+    def test_ftp_download_and_resume(self):
+        from app.core.ftp_downloader import FtpDownloader
+        data = os.urandom(5000)
+        fake = FakeFtp(data)
+        with tempfile.TemporaryDirectory() as d:
+            final = Path(d, "file.zip")
+            Path(str(final) + ".xypart").write_bytes(data[:2000])  # 已下 2000
+            dl = FtpDownloader(
+                "ftp://alice:secret@ftp.example.com/pub/file.zip", d,
+                file_path=str(final), ftp_factory=lambda target: fake)
+            self.assertEqual(
+                dl.run(threading.Event(), threading.Event()), "completed")
+            self.assertEqual(final.read_bytes(), data)
+            self.assertEqual(fake.login_args, ("alice", "secret"))
+            self.assertEqual(fake.cwd_args, ["/pub"])
+            self.assertEqual(fake.rest_seen, [2000])  # 真用了 REST 续传
+
+    def test_ftp_rest_unsupported_restarts_cleanly(self):
+        from app.core.ftp_downloader import FtpDownloader
+        data = os.urandom(3000)
+        fake = FakeFtp(data, rest_ok=False)
+        with tempfile.TemporaryDirectory() as d:
+            final = Path(d, "file.zip")
+            Path(str(final) + ".xypart").write_bytes(b"GARBAGE" * 100)
+            dl = FtpDownloader("ftp://ftp.example.com/file.zip", d,
+                               file_path=str(final),
+                               ftp_factory=lambda target: fake)
+            self.assertEqual(
+                dl.run(threading.Event(), threading.Event()), "completed")
+            self.assertEqual(final.read_bytes(), data)  # 从头下，不拼垃圾
+            self.assertEqual(fake.rest_seen, [700, None])
+            self.assertEqual(fake.login_args[0], "anonymous")
+
+    def test_ftp_login_failure_no_password_leak(self):
+        import ftplib as _f
+        from app.core.ftp_downloader import FtpDownloader
+        fake = FakeFtp(b"x", login_error=_f.error_perm("530 Login incorrect"))
+        states = []
+        with tempfile.TemporaryDirectory() as d:
+            dl = FtpDownloader(
+                "ftp://alice:topsecret@ftp.example.com/file.zip", d,
+                state_cb=lambda s, m: states.append((s, m)),
+                ftp_factory=lambda target: fake)
+            self.assertEqual(
+                dl.run(threading.Event(), threading.Event()), "failed")
+            joined = " ".join(m for _s, m in states)
+            self.assertIn("登录失败", joined)
+            self.assertNotIn("topsecret", joined)
+
+    def test_detect_and_parse_hls_ftp(self):
+        from app.core.link_parser import suggested_name, task_kind_for_url
+        self.assertEqual(detect_kind("https://e.com/v.m3u8?token=1"), "hls")
+        self.assertEqual(detect_kind("https://e.com/V.M3U8"), "hls")
+        self.assertEqual(detect_kind("ftp://h/f.zip"), "ftp")
+        self.assertEqual(detect_kind("ftps://h/f.zip"), "ftp")
+        self.assertEqual(task_kind_for_url("https://e.com/v.m3u8"), "hls")
+        self.assertEqual(task_kind_for_url("ftp://h/f.zip"), "ftp")
+        self.assertEqual(task_kind_for_url("magnet:?xt=urn:btih:x"), "bt")
+        self.assertEqual(suggested_name("https://e.com/movie.m3u8"), "movie.ts")
+        res = parse_link("https://e.com/movie.m3u8")
+        self.assertTrue(res.ok); self.assertEqual(res.files[0].name, "movie.ts")
+        res = parse_link("ftp://alice:secret@h.example/pub/a.zip")
+        self.assertTrue(res.ok); self.assertEqual(res.files[0].name, "a.zip")
+        self.assertNotIn("secret", str(res.extra))
+        self.assertFalse(parse_link("ftp://h.example/pub/").ok)
+
+
+class V13ManagerTest(unittest.TestCase):
+    def test_manager_runs_hls_task(self):
+        try:
+            import PySide6  # noqa: F401
+        except ImportError:
+            self.skipTest("无 PySide6，跳过 manager 集成测试")
+        import time as _time
+        from app.core.library import Library
+        from app.core.manager import DownloadManager
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), HlsHandler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                db = Database(str(Path(d) / "t.db"))
+                db.set_setting("download_dir", d)
+                db.set_setting("auto_library", "0")
+                mgr = DownloadManager(db, Library(db))
+                # 粘贴链接建任务：不给 kind/name，manager 应自动识别为 hls
+                tid = mgr.add_task(
+                    url=f"http://127.0.0.1:{srv.server_port}/live.m3u8")
+                self.assertEqual(db.get_task(tid)["kind"], "hls")
+                deadline = _time.time() + 15
+                while _time.time() < deadline:
+                    if db.get_task(tid)["status"] in ("completed", "failed"):
+                        break
+                    _time.sleep(0.1)
+                task = db.get_task(tid)
+                self.assertEqual(task["status"], "completed", task["error"])
+                self.assertTrue(Path(task["file_path"]).exists())
+                self.assertEqual(task["total_size"],
+                                 Path(task["file_path"]).stat().st_size)
+                db.close()
+        finally:
+            srv.shutdown(); srv.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()
