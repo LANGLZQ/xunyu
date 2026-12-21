@@ -10,3 +10,6 @@ data/_*
 *.xypart*
 *.xymeta
 .DS_Store
+*.xyhls/
+*.xyftpmeta
+*.xymerge

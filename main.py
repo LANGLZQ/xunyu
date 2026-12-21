@@ -38,11 +38,11 @@ def main() -> None:
     # 本地接口（浏览器接管，只监听 127.0.0.1）
     if db.get_setting("local_api", "1") == "1":
         try:
+            from app.core.link_parser import task_kind_for_url
             from app.core.local_api import LocalApi
             api = LocalApi(
                 add_task=lambda url, name: manager.add_task(
-                    url, name=name,
-                    kind="bt" if url.startswith("magnet:") else "http"),
+                    url, name=name, kind=task_kind_for_url(url)),
                 list_tasks=db.list_tasks,
                 port=int(db.get_setting("local_api_port", "18080")),
                 token=db.get_setting("local_api_token", ""),
