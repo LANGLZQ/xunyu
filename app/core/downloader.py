@@ -54,6 +54,44 @@ class RateLimiter:
             time.sleep(min(sleep_for, 1.0))
 
 
+def resolve_output_path(save_dir: str, filename: str, file_path: str = "",
+                        resume_markers: tuple = (".xymeta",)) -> Path:
+    """决定最终落盘路径（HTTP/HLS/FTP 共用）。
+
+    同名文件已存在、且没有本任务的续传标记（part/meta/分片目录）时
+    自动改名 ``名字 (1).ext``，避免覆盖用户已有文件；有续传标记则
+    视为本任务续传，沿用原路径。file_path 非空（暂停后恢复）直接用它。
+    """
+    if file_path:
+        p = Path(file_path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        return p
+    Path(save_dir).mkdir(parents=True, exist_ok=True)
+    safe = sanitize_filename(filename or "未命名文件")
+    base = Path(save_dir) / safe
+    has_marker = any(Path(str(base) + m).exists() for m in resume_markers)
+    if base.exists() and not has_marker:
+        stem, suffix = base.stem, base.suffix
+        for i in range(1, 1000):
+            cand = Path(save_dir) / f"{stem} ({i}){suffix}"
+            if not cand.exists() and not any(
+                    Path(str(cand) + m).exists() for m in resume_markers):
+                return cand
+    return base
+
+
+def sha256_ok(path: Path, expected: str) -> bool:
+    """expected 为空视为不校验（True）；否则比对文件 SHA-256。"""
+    expected = (expected or "").strip().lower()
+    if not expected:
+        return True
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for buf in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(buf)
+    return h.hexdigest() == expected
+
+
 class ProbeResult:
     def __init__(self):
         self.ok = False
@@ -157,20 +195,7 @@ class HttpDownloader:
                 pass
 
     def _resolve_path(self, name: str) -> Path:
-        Path(self.save_dir).mkdir(parents=True, exist_ok=True)
-        if self.file_path:
-            return Path(self.file_path)
-        safe = sanitize_filename(name or "未命名文件")
-        base = Path(self.save_dir) / safe
-        meta = Path(str(base) + ".xymeta")
-        # 同名文件已存在且不是本任务的续传 → 自动重命名
-        if base.exists() and not meta.exists():
-            stem, suffix = base.stem, base.suffix
-            for i in range(1, 1000):
-                cand = Path(self.save_dir) / f"{stem} ({i}){suffix}"
-                if not cand.exists() and not Path(str(cand) + ".xymeta").exists():
-                    return cand
-        return base
+        return resolve_output_path(self.save_dir, name, self.file_path)
 
     # ---------- single stream fallback ----------
     def _download_single(self, final_path: Path, pause_event, cancel_event) -> str:
@@ -415,14 +440,9 @@ class HttpDownloader:
 
     def _verify(self, final_path: Path) -> str:
         """可选 SHA-256 校验：不符则标记失败（文件保留供排查）。"""
-        if self.expected_sha256:
-            h = hashlib.sha256()
-            with open(final_path, "rb") as f:
-                for buf in iter(lambda: f.read(1024 * 1024), b""):
-                    h.update(buf)
-            if h.hexdigest() != self.expected_sha256:
-                self._emit_state("failed", "SHA-256 校验不通过，文件可能损坏")
-                return "failed"
+        if not sha256_ok(final_path, self.expected_sha256):
+            self._emit_state("failed", "SHA-256 校验不通过，文件可能损坏")
+            return "failed"
         self._emit_state("completed", str(final_path))
         return "completed"
 

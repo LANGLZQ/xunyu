@@ -2,6 +2,8 @@
 
 支持：
   - 直链 http(s)：直接作为下载任务
+  - HLS 流媒体 .m3u8：识别为 HLS 任务（v1.3，学 Gopeed 2.0）
+  - FTP / FTPS 文件链接：识别为 FTP 任务（v1.3，学 Gopeed 2.0）
   - 磁力 magnet: ：识别为 BT 任务
   - 夸克网盘分享：解析文件列表 + 换取下载地址（需要 Cookie，接口可能随官方变动）
   - 百度 / 阿里等：预留接口，返回明确提示
@@ -45,7 +47,7 @@ class ParsedFile:
 @dataclass
 class ParseResult:
     ok: bool = False
-    kind: str = ""  # direct / magnet / quark / baidu / aliyun / unknown
+    kind: str = ""  # direct / hls / ftp / magnet / quark / baidu / aliyun / unknown
     title: str = ""
     files: list[ParsedFile] = field(default_factory=list)
     error: str = ""
@@ -60,12 +62,22 @@ _XUNLEI_RE = re.compile(r"pan\.xunlei\.com/s/([0-9a-zA-Z_-]+)")
 _P123_RE = re.compile(r"(?:www\.)?123pan\.com/s/([0-9a-zA-Z_-]+)")
 
 
+def _is_m3u8_url(url: str) -> bool:
+    """路径以 .m3u8 结尾的 http(s) 链接视为 HLS（query 不影响判断）。"""
+    try:
+        return urlparse(url).path.lower().endswith(".m3u8")
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def detect_kind(text: str) -> str:
     t = (text or "").strip()
     if t.startswith("magnet:"):
         return "magnet"
     if t.startswith("ed2k://"):
         return "ed2k"
+    if t.lower().startswith(("ftp://", "ftps://")):
+        return "ftp"
     if _QUARK_RE.search(t):
         return "quark"
     if _BAIDU_RE.search(t):
@@ -77,8 +89,32 @@ def detect_kind(text: str) -> str:
     if _P123_RE.search(t):
         return "p123"
     if t.startswith("http://") or t.startswith("https://"):
-        return "direct"
+        return "hls" if _is_m3u8_url(t.split()[0]) else "direct"
     return "unknown"
+
+
+# detect_kind 的结果 → 任务 kind（manager 落库/调度用）
+_TASK_KIND = {"magnet": "bt", "hls": "hls", "ftp": "ftp", "direct": "http"}
+
+
+def task_kind_for_url(url: str) -> str:
+    """由链接推导下载任务类型；无法识别/网盘分享默认 http（由调用方拦截）。"""
+    return _TASK_KIND.get(detect_kind(url), "http")
+
+
+def suggested_name(url: str) -> str:
+    """由链接推导任务显示名/落盘文件名（不含 FTP 账号密码）。"""
+    kind = detect_kind(url)
+    if kind == "hls":
+        from app.core.hls import suggested_hls_filename
+        return suggested_hls_filename(url.split()[0])
+    if kind == "ftp":
+        from app.core.ftp_downloader import suggested_ftp_filename
+        return suggested_ftp_filename(url)
+    if kind == "magnet":
+        q = parse_qs(urlparse(url).query)
+        return q.get("dn", ["磁力任务"])[0]
+    return PathLikeName(url.split()[0]) if url.strip() else "未命名文件"
 
 
 def _quark_headers(cookie: str) -> dict:
@@ -269,6 +305,29 @@ def parse_link(text: str, cookie: str = "") -> ParseResult:
         res = ParseResult(ok=True, kind="direct", title=name)
         res.files = [ParsedFile(name=name, download_url=url)]
         return res
+    if kind == "hls":
+        # 不预先抓播放列表：建任务后由 HLS 引擎解析（选最高码率合并 .ts）。
+        # 加密流/直播快照等限制由引擎在下载时明确提示。
+        url = text.split()[0]
+        name = suggested_name(url)
+        res = ParseResult(ok=True, kind="hls", title=name)
+        res.files = [ParsedFile(name=name, download_url=url)]
+        return res
+    if kind == "ftp":
+        from app.core.ftp_downloader import parse_ftp_url
+        url = text.split()[0]
+        target, err = parse_ftp_url(url)
+        if err or target is None:
+            res = ParseResult(kind="ftp")
+            res.error = err or "FTP 链接无效"
+            return res
+        name = suggested_name(url)
+        res = ParseResult(ok=True, kind="ftp", title=name)
+        res.files = [ParsedFile(name=name, download_url=url)]
+        # extra 只放可展示信息，绝不放密码
+        res.extra = {"host": target.host, "port": target.port,
+                     "username": target.username, "scheme": target.scheme}
+        return res
     if kind == "magnet":
         dn = ""
         q = parse_qs(urlparse(text).query)
@@ -292,7 +351,8 @@ def parse_link(text: str, cookie: str = "") -> ParseResult:
                      "Cookie 已可在设置页预先填写）")
         return res
     res = ParseResult(kind="unknown")
-    res.error = "无法识别的链接，请输入 http(s) 直链、磁力链接或夸克分享链接"
+    res.error = ("无法识别的链接，请输入 http(s) 直链、.m3u8 流媒体链接、"
+                 "ftp:// 文件链接、磁力链接或夸克分享链接")
     return res
 
 

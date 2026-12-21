@@ -11,6 +11,9 @@ from PySide6.QtCore import QObject, Signal
 from app.core.bt_engine import BtDownloader
 from app.core.db import Database, now_iso
 from app.core.downloader import HttpDownloader
+from app.core.ftp_downloader import FtpDownloader
+from app.core.hls import HlsDownloader
+from app.core.link_parser import suggested_name, task_kind_for_url
 from app import config
 from app.core import scheduler
 from app.core.library import Library
@@ -77,6 +80,15 @@ class DownloadManager(QObject):
         total_size: int = 0,
         priority: int = 0,
     ) -> int:
+        # 调用方没明确给类型（默认 http）时按链接自动识别：
+        # magnet→bt、.m3u8→hls、ftp://→ftp（v1.3），粘贴即建对任务。
+        if kind in ("", "http"):
+            kind = task_kind_for_url(url)
+        if not name:
+            # 顺带避免日志回显带密码的 FTP URL
+            name = suggested_name(url)
+        elif kind == "hls" and name.lower().endswith((".m3u8", ".m3u")):
+            name = name.rsplit(".", 1)[0] + ".ts"
         save_dir = save_dir or self._default_dir()
         # 自动按类型分文件夹（学 FDM/IDM）
         if self.db.get_setting("auto_category_dir", "0") == "1" and name:
@@ -145,7 +157,33 @@ class DownloadManager(QObject):
         def _run() -> None:
             dl = None
             try:
-                if task["kind"] == "bt":
+                # 旧版本排队的任务 kind 可能还是 http，按链接再识别一次
+                kind = task["kind"]
+                if kind in ("", "http"):
+                    kind = task_kind_for_url(task["url"])
+                if kind == "hls":
+                    dl = HlsDownloader(
+                        url=task["url"],
+                        save_dir=task["save_dir"],
+                        filename=task.get("name", ""),
+                        file_path=task.get("file_path", ""),
+                        threads=self._threads(),
+                        headers={"User-Agent": self._ua()},
+                        speed_limit_kbps=self._speed_limit(),
+                        progress_cb=_progress,
+                        state_cb=_state,
+                    )
+                elif kind == "ftp":
+                    dl = FtpDownloader(
+                        url=task["url"],
+                        save_dir=task["save_dir"],
+                        filename=task.get("name", ""),
+                        file_path=task.get("file_path", ""),
+                        speed_limit_kbps=self._speed_limit(),
+                        progress_cb=_progress,
+                        state_cb=_state,
+                    )
+                elif kind == "bt":
                     dl = BtDownloader(
                         url=task["url"],
                         save_dir=task["save_dir"],
@@ -186,10 +224,19 @@ class DownloadManager(QObject):
             return
         if result == "completed":
             file_path = getattr(dl, "file_path", "") or cur.get("file_path", "")
+            # 以落盘真实大小为准（HLS 总大小只是码率估算、FTP 可能无 SIZE）
+            real_size = 0
+            try:
+                if file_path and Path(file_path).exists():
+                    real_size = Path(file_path).stat().st_size
+            except OSError:
+                real_size = 0
+            final_size = (real_size or cur.get("total_size")
+                          or cur.get("downloaded") or 0)
             fields = {
                 "status": "completed",
-                "downloaded": cur.get("total_size") or cur.get("downloaded") or 0,
-                "total_size": cur.get("total_size") or cur.get("downloaded") or 0,
+                "downloaded": final_size,
+                "total_size": final_size,
                 "speed": 0.0,
                 "file_path": file_path,
                 "completed_at": now_iso(),
