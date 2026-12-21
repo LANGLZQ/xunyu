@@ -75,7 +75,7 @@ class ParsePage(QWidget):
 
         title = QLabel("链接解析")
         title.setObjectName("PageTitle")
-        sub = QLabel("支持 HTTP(S) 直链、magnet 磁力、夸克分享链接（第一层目录）；Cookie 按链接类型自动匹配")
+        sub = QLabel("支持 HTTP(S) 直链、.m3u8 流媒体、ftp:// 文件、magnet 磁力、夸克分享链接；Cookie 按链接类型自动匹配")
         sub.setObjectName("PageSub")
         root.addWidget(title)
         root.addWidget(sub)
@@ -88,7 +88,7 @@ class ParsePage(QWidget):
         cv.setSpacing(10)
         self.input = QPlainTextEdit()
         self.input.setPlaceholderText(
-            "粘贴链接，例如：\nhttps://pan.quark.cn/s/xxxx  提取码：1234\n或 https://example.com/file.zip\n或 magnet:?xt=urn:btih:..."
+            "粘贴链接，例如：\nhttps://pan.quark.cn/s/xxxx  提取码：1234\n或 https://example.com/file.zip\n或 https://example.com/video.m3u8 / ftp://host/file.zip\n或 magnet:?xt=urn:btih:..."
         )
         self.input.setFixedHeight(74)
         self.input.textChanged.connect(self._on_input_changed)
@@ -211,13 +211,15 @@ class ParsePage(QWidget):
             self.status_lbl.setText(f"解析失败：{msg}")
             return
 
+        layer = "第一层条目" if res.kind == "quark" else "条目"
         self.status_lbl.setText(
-            f"解析成功 · 类型：{res.kind} · 第一层条目：{len(res.files)} 个"
+            f"解析成功 · 类型：{res.kind} · {layer}：{len(res.files)} 个"
             + (f" · 标题：{res.title}" if res.title else "")
         )
         self.result_box.setVisible(True)
         self.empty_lbl.setVisible(False)
-        self.result_title.setText(f"解析结果（第一层目录） · {res.kind} · 共 {len(res.files)} 项")
+        suffix = "（第一层目录）" if res.kind == "quark" else ""
+        self.result_title.setText(f"解析结果{suffix} · {res.kind} · 共 {len(res.files)} 项")
 
         for f in self._files:
             if f.is_dir:
@@ -266,9 +268,10 @@ class ParsePage(QWidget):
             if f.is_dir:
                 errors.append(f"{f.name}：文件夹（当前仅解析第一层目录，子目录后续开放）")
                 continue
-            if res.kind == "direct":
+            if res.kind in ("direct", "hls", "ftp"):
                 self.manager.add_task(url=f.download_url or res.files[0].download_url,
-                                      name=f.name, kind="http")
+                                      name=f.name, kind=res.kind
+                                      if res.kind != "direct" else "http")
                 ok_count += 1
             elif res.kind == "magnet":
                 self.manager.add_task(url=f.download_url, name=f.name, kind="bt")

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
@@ -19,9 +18,9 @@ from PySide6.QtWidgets import (
 )
 
 from app.core.db import Database
+from app.core.link_parser import detect_kind, suggested_name, task_kind_for_url
 from app.core.manager import DownloadManager
 from app.ui.widgets.task_card import TaskCard
-from app.utils import filename_from_url
 
 FILTERS = [("all", "全部"), ("active", "下载中"), ("done", "已完成"), ("paused", "已暂停")]
 
@@ -53,7 +52,7 @@ class DownloadPage(QWidget):
         tbox.setSpacing(2)
         title = QLabel("下载")
         title.setObjectName("PageTitle")
-        sub = QLabel("多线程 · 断点续传 · 磁力/网盘链接")
+        sub = QLabel("多线程 · 断点续传 · 磁力/HLS/FTP/网盘链接")
         sub.setObjectName("PageSub")
         tbox.addWidget(title)
         tbox.addWidget(sub)
@@ -81,7 +80,8 @@ class DownloadPage(QWidget):
         add_row.setContentsMargins(12, 12, 12, 12)
         add_row.setSpacing(10)
         self.input = QLineEdit()
-        self.input.setPlaceholderText("粘贴 HTTP(S) 直链或磁力链接，回车即可开始下载")
+        self.input.setPlaceholderText(
+            "粘贴 HTTP(S) 直链、.m3u8、ftp:// 或磁力链接，回车即可开始下载")
         self.input.setMinimumHeight(38)
         self.input.returnPressed.connect(self._add_from_input)
         self.btn_add = QPushButton("新建下载")
@@ -235,15 +235,15 @@ class DownloadPage(QWidget):
         if "pan.quark.cn" in text:
             QMessageBox.information(self, "提示", "这是夸克分享链接，请到「链接解析」页面解析后再下载。")
             return
-        if text.startswith("magnet:"):
-            q = parse_qs(urlparse(text).query)
-            display = q.get("dn", ["磁力任务"])[0]
-            self.manager.add_task(url=text, name=display, kind="bt")
-        elif text.startswith(("http://", "https://")):
-            name = filename_from_url(text.split()[0])
-            self.manager.add_task(url=text.split()[0], name=name, kind="http")
+        kind = detect_kind(text)
+        if kind in ("magnet", "direct", "hls", "ftp"):
+            url = text if kind == "magnet" else text.split()[0]
+            self.manager.add_task(url=url, name=suggested_name(url),
+                                  kind=task_kind_for_url(url))
         else:
-            QMessageBox.information(self, "提示", "请输入 http(s) 链接或 magnet: 磁力链接。")
+            QMessageBox.information(
+                self, "提示",
+                "请输入 http(s) 直链、.m3u8 流媒体、ftp:// 文件链接或 magnet: 磁力链接。")
             return
         self.input.clear()
 
