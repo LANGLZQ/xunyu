@@ -1,0 +1,53 @@
+"""全局配置与路径定义."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+# 项目根目录（xunyu/）；PyInstaller 打包后数据放 exe 同目录 data/
+if getattr(sys, "frozen", False):
+    ROOT_DIR = Path(sys.executable).resolve().parent
+else:
+    ROOT_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = ROOT_DIR / "data"
+DB_PATH = DATA_DIR / "xunyu.db"
+
+# 默认下载目录：用户主目录下 Downloads/XunYu
+DEFAULT_DOWNLOAD_DIR = Path.home() / "Downloads" / "XunYu"
+
+DEFAULT_SETTINGS = {
+    "download_dir": str(DEFAULT_DOWNLOAD_DIR),
+    "threads": "32",  # 单任务分片线程数（界面允许上限 32）
+    "max_concurrent": "10",  # 最大同时下载任务数（界面允许上限 10）
+    "speed_limit": "0",  # KB/s, 0 = 不限速
+    "clipboard_watch": "1",
+    "auto_library": "1",
+    # 各网盘 Cookie（设置页可维护；解析页按链接类型自动匹配）
+    "quark_cookie": "",
+    "baidu_cookie": "",
+    "aliyun_cookie": "",
+    "xunlei_cookie": "",
+    "p123_cookie": "",
+    "ua": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    ),
+}
+
+# 资源库分类（按扩展名）
+CATEGORY_MAP = {
+    "视频": {".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".ts", ".m4v", ".webm", ".rmvb"},
+    "音频": {".mp3", ".flac", ".wav", ".aac", ".m4a", ".ogg", ".wma", ".ape"},
+    "图片": {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tif", ".tiff", ".svg", ".psd"},
+    "文档": {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt", ".md", ".epub", ".mobi", ".azw3"},
+    "压缩包": {".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".iso"},
+    "程序": {".exe", ".msi", ".apk", ".dmg", ".deb", ".rpm", ".appimage"},
+}
+
+
+def category_for(ext: str) -> str:
+    ext = ext.lower()
+    for cat, exts in CATEGORY_MAP.items():
+        if ext in exts:
+            return cat
+    return "其他"
