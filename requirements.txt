@@ -1,0 +1,4 @@
+PySide6>=6.6
+requests>=2.31
+# BT / 磁力下载引擎（装了就支持 magnet，不装也不影响 HTTP 下载）
+libtorrent>=2.0

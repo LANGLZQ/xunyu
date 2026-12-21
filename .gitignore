@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+dist/
+build/
+*.spec
+data/*.db
+data/*.db-*
+data/_*
+*.xypart*
+*.xymeta
+.DS_Store
