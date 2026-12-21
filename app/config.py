@@ -21,6 +21,16 @@ DEFAULT_SETTINGS = {
     "max_concurrent": "10",  # 最大同时下载任务数（界面允许上限 10）
     "speed_limit": "0",  # KB/s, 0 = 不限速
     "clipboard_watch": "1",
+    # v1.2 计划任务/流量模式（学 FDM/XDM）
+    "download_window": "",        # 如 23:00-07:00，空=全天可下载
+    "slow_window": "",            # 慢速时段，如 09:00-18:00
+    "slow_speed_limit": "512",    # 慢速时段限速 KB/s
+    "auto_shutdown": "none",      # none/shutdown/sleep 全部完成后的动作
+    "auto_category_dir": "0",     # 按类型自动分文件夹（学 FDM/IDM）
+    # v1.2 本地接口（学 FDM/IDM 浏览器接管，只监听 127.0.0.1）
+    "local_api": "1",
+    "local_api_port": "18080",
+    "local_api_token": "",
     "auto_library": "1",
     # 各网盘 Cookie（设置页可维护；解析页按链接类型自动匹配）
     "quark_cookie": "",
