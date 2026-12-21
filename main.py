@@ -35,6 +35,23 @@ def main() -> None:
     manager = DownloadManager(db, library)
     manager.startup_recover()
 
+    # 本地接口（浏览器接管，只监听 127.0.0.1）
+    if db.get_setting("local_api", "1") == "1":
+        try:
+            from app.core.local_api import LocalApi
+            api = LocalApi(
+                add_task=lambda url, name: manager.add_task(
+                    url, name=name,
+                    kind="bt" if url.startswith("magnet:") else "http"),
+                list_tasks=db.list_tasks,
+                port=int(db.get_setting("local_api_port", "18080")),
+                token=db.get_setting("local_api_token", ""),
+            )
+            print(f"迅羽本地接口已启动：{api.url}（POST /api/add）")
+            api.start()
+        except Exception as e:  # noqa: BLE001
+            print(f"本地接口启动失败（不影响下载）：{e}")
+
     win = MainWindow(db, library, manager)
     win.show()
     sys.exit(app.exec())

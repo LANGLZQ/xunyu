@@ -1,4 +1,5 @@
-PySide6>=6.6
+# 只用 QtWidgets，用 Essentials 版大幅减小打包体积（v1.2）
+PySide6-Essentials>=6.6
 requests>=2.31
 # BT / 磁力下载引擎（装了就支持 magnet，不装也不影响 HTTP 下载）
 libtorrent>=2.0
