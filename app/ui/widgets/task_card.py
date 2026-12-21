@@ -50,6 +50,10 @@ class TaskCard(QFrame):
     def _badge_text(self) -> str:
         if self.task.get("kind") == "bt":
             return "BT"
+        if self.task.get("kind") == "hls":
+            return "HLS"
+        if self.task.get("kind") == "ftp":
+            return "FTP"
         name = self.task.get("name") or ""
         ext = Path(name).suffix.replace(".", "").upper()[:4]
         return ext or "FILE"
