@@ -64,6 +64,8 @@ def detect_kind(text: str) -> str:
     t = (text or "").strip()
     if t.startswith("magnet:"):
         return "magnet"
+    if t.startswith("ed2k://"):
+        return "ed2k"
     if _QUARK_RE.search(t):
         return "quark"
     if _BAIDU_RE.search(t):
@@ -213,6 +215,51 @@ def fetch_quark_download_url(pwd_id: str, stoken: str, fid: str, fid_token: str,
         return "", f"换取下载地址失败：{e}"
 
 
+_ED2K_RE = re.compile(r"ed2k://\|file\|([^|]+)\|(\d+)\|([0-9a-fA-F]{32})\|")
+_SHARE_RES = {"quark": _QUARK_RE, "baidu": _BAIDU_RE, "aliyun": _ALI_RE,
+              "xunlei": _XUNLEI_RE, "p123": _P123_RE}
+
+
+def extract_passcode(text: str) -> str:
+    """从链接或整段分享文案里提取提取码（?pwd= / 提取码：xxxx）。"""
+    q = parse_qs(urlparse(text).query)
+    if q.get("pwd"):
+        return q["pwd"][0]
+    m = re.search(r"(?:提取码|密码|pwd)\s*[:：]?\s*([0-9a-zA-Z]{4,8})", text)
+    return m.group(1) if m else ""
+
+
+def extract_share_info(text: str) -> dict:
+    """统一提取分享信息：kind / share_id / passcode（五家网盘通用）。"""
+    kind = detect_kind(text)
+    info = {"kind": kind, "share_id": "", "passcode": extract_passcode(text)}
+    rx = _SHARE_RES.get(kind)
+    if rx:
+        m = rx.search(text)
+        if m:
+            info["share_id"] = m.group(1)
+    return info
+
+
+def parse_ed2k(text: str) -> ParseResult:
+    """ed2k 电驴链接识别（学 Gopeed）：解析文件名/大小/哈希。
+
+    迅羽暂无 ed2k 下载引擎，如实提示，不假装能下。
+    """
+    from urllib.parse import unquote
+    res = ParseResult(kind="ed2k")
+    m = _ED2K_RE.search(text)
+    if not m:
+        res.error = "不是有效的 ed2k 文件链接"
+        return res
+    name, size, file_hash = unquote(m.group(1)), int(m.group(2)), m.group(3)
+    res.title = name
+    res.files = [ParsedFile(name=name, size=size, download_url=text.strip())]
+    res.extra = {"hash": file_hash.lower()}
+    res.error = "已识别 ed2k 链接，迅羽暂不支持电驴下载（后续版本规划）"
+    return res
+
+
 def parse_link(text: str, cookie: str = "") -> ParseResult:
     text = (text or "").strip()
     kind = detect_kind(text)
@@ -230,13 +277,19 @@ def parse_link(text: str, cookie: str = "") -> ParseResult:
         res = ParseResult(ok=True, kind="magnet", title=dn or "磁力任务")
         res.files = [ParsedFile(name=dn or "磁力任务", download_url=text)]
         return res
+    if kind == "ed2k":
+        return parse_ed2k(text)
     if kind == "quark":
         return parse_quark(text, cookie)
     if kind in ("baidu", "aliyun", "xunlei", "p123"):
         provider = provider_for_kind(kind)
         res = ParseResult(kind=kind)
         who = provider.name if provider else kind
-        res.error = f"暂未内置 {who} 解析器（可扩展 link_parser.py；Cookie 已可在设置页预先填写）"
+        info = extract_share_info(text)
+        res.extra = info
+        res.error = (f"暂未内置 {who} 解析器（已识别分享 ID"
+                     f"{' 与提取码' if info['passcode'] else ''}；"
+                     "Cookie 已可在设置页预先填写）")
         return res
     res = ParseResult(kind="unknown")
     res.error = "无法识别的链接，请输入 http(s) 直链、磁力链接或夸克分享链接"

@@ -83,6 +83,23 @@ class Library:
     def set_note(self, rid: int, note: str) -> None:
         self.db.update_resource(rid, note=note)
 
+    def batch_delete(self, rids: Iterable[int]) -> int:
+        """批量删除登记（不删源文件），返回删除条数。"""
+        n = 0
+        for rid in rids:
+            if self.db.get_resource(rid):
+                self.db.delete_resource(rid)
+                n += 1
+        return n
+
+    def batch_set_tags(self, rids: Iterable[int], tags: str) -> int:
+        n = 0
+        for rid in rids:
+            if self.db.get_resource(rid):
+                self.set_tags(rid, tags)
+                n += 1
+        return n
+
     def delete(self, rid: int) -> None:
         self.db.delete_resource(rid)
 

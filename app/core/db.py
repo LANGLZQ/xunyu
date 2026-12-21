@@ -68,6 +68,9 @@ class Database:
         cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(tasks)")}
         if "speed" not in cols:
             self._conn.execute("ALTER TABLE tasks ADD COLUMN speed REAL NOT NULL DEFAULT 0")
+        if "priority" not in cols:  # v1.2 任务优先级（学 FDM/IDM）
+            self._conn.execute(
+                "ALTER TABLE tasks ADD COLUMN priority INTEGER NOT NULL DEFAULT 0")
 
     # ---------- settings ----------
     def _seed_settings(self) -> None:
@@ -110,18 +113,19 @@ class Database:
         kind: str = "http",
         total_size: int = 0,
         status: str = "queued",
+        priority: int = 0,
     ) -> int:
         with self._lock:
             cur = self._conn.execute(
-                "INSERT INTO tasks(url, name, save_dir, kind, total_size, status, added_at) "
-                "VALUES(?, ?, ?, ?, ?, ?, ?)",
-                (url, name, save_dir, kind, total_size, status, now_iso()),
+                "INSERT INTO tasks(url, name, save_dir, kind, total_size, status, added_at, priority) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                (url, name, save_dir, kind, total_size, status, now_iso(), int(priority)),
             )
             self._conn.commit()
             return int(cur.lastrowid)
 
     _TASK_COLS = {"url", "name", "save_dir", "file_path", "total_size",
-                  "downloaded", "status", "kind", "error", "speed",
+                  "downloaded", "status", "kind", "error", "speed", "priority",
                   "added_at", "completed_at"}
     _RES_COLS = {"path", "name", "ext", "category", "size", "tags", "note"}
 
@@ -146,7 +150,7 @@ class Database:
         with self._lock:
             if status:
                 rows = self._conn.execute(
-                    "SELECT * FROM tasks WHERE status=? ORDER BY id DESC", (status,)
+                    "SELECT * FROM tasks WHERE status=? ORDER BY priority DESC, id DESC", (status,)
                 ).fetchall()
             else:
                 rows = self._conn.execute(

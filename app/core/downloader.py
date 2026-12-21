@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import threading
@@ -121,6 +122,7 @@ class HttpDownloader:
         threads: int = 8,
         headers: Optional[dict] = None,
         speed_limit_kbps: int = 0,
+        expected_sha256: str = "",
         progress_cb: Optional[Callable[[int, int, float], None]] = None,
         state_cb: Optional[Callable[[str, str], None]] = None,
     ):
@@ -131,6 +133,7 @@ class HttpDownloader:
         self.threads = max(1, int(threads or 8))
         self.headers = headers or {"User-Agent": config.DEFAULT_SETTINGS["ua"]}
         self.limiter = RateLimiter((speed_limit_kbps or 0) * 1024)
+        self.expected_sha256 = (expected_sha256 or "").strip().lower()
         self.progress_cb = progress_cb
         self.state_cb = state_cb
         self._lock = threading.Lock()
@@ -215,8 +218,7 @@ class HttpDownloader:
                 self._downloaded = done
                 self._emit_progress(0)
             os.replace(part, final_path)
-            self._emit_state("completed", str(final_path))
-            return "completed"
+            return self._verify(final_path)
         except Exception as e:  # noqa: BLE001
             self._emit_state("failed", f"下载失败：{e}")
             return "failed"
@@ -409,6 +411,18 @@ class HttpDownloader:
         self._downloaded = total
         self._total = total
         self._emit_progress(0)
+        return self._verify(final_path)
+
+    def _verify(self, final_path: Path) -> str:
+        """可选 SHA-256 校验：不符则标记失败（文件保留供排查）。"""
+        if self.expected_sha256:
+            h = hashlib.sha256()
+            with open(final_path, "rb") as f:
+                for buf in iter(lambda: f.read(1024 * 1024), b""):
+                    h.update(buf)
+            if h.hexdigest() != self.expected_sha256:
+                self._emit_state("failed", "SHA-256 校验不通过，文件可能损坏")
+                return "failed"
         self._emit_state("completed", str(final_path))
         return "completed"
 
@@ -416,6 +430,11 @@ class HttpDownloader:
     def run(self, pause_event: threading.Event, cancel_event: threading.Event) -> str:
         self._emit_state("starting", "正在探测资源…")
         pr = probe(self.url, self.headers)
+        for attempt in range(2):  # 探测失败自动重试（网络抖动）
+            if pr.ok or cancel_event.is_set():
+                break
+            time.sleep(1.0 * (attempt + 1))
+            pr = probe(self.url, self.headers)
         if not pr.ok:
             self._emit_state("failed", pr.error or "探测失败")
             return "failed"

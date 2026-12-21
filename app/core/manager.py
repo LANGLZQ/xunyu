@@ -11,6 +11,8 @@ from PySide6.QtCore import QObject, Signal
 from app.core.bt_engine import BtDownloader
 from app.core.db import Database, now_iso
 from app.core.downloader import HttpDownloader
+from app import config
+from app.core import scheduler
 from app.core.library import Library
 from app.utils import human_size
 
@@ -43,9 +45,12 @@ class DownloadManager(QObject):
 
     def _speed_limit(self) -> int:
         try:
-            return max(0, int(self.db.get_setting("speed_limit", "0")))
+            base = max(0, int(self.db.get_setting("speed_limit", "0")))
+            slow = max(0, int(self.db.get_setting("slow_speed_limit", "512")))
         except Exception:
             return 0
+        return scheduler.effective_speed_limit(
+            base, self.db.get_setting("slow_window", ""), slow)
 
     def _default_dir(self) -> str:
         d = self.db.get_setting("download_dir")
@@ -70,11 +75,18 @@ class DownloadManager(QObject):
         kind: str = "http",
         save_dir: str = "",
         total_size: int = 0,
+        priority: int = 0,
     ) -> int:
         save_dir = save_dir or self._default_dir()
+        # 自动按类型分文件夹（学 FDM/IDM）
+        if self.db.get_setting("auto_category_dir", "0") == "1" and name:
+            cat = config.category_for(Path(name).suffix)
+            if cat != "其他":
+                save_dir = str(Path(save_dir) / cat)
+        Path(save_dir).mkdir(parents=True, exist_ok=True)
         tid = self.db.add_task(
             url=url, name=name, save_dir=save_dir, kind=kind,
-            total_size=total_size, status="queued",
+            total_size=total_size, status="queued", priority=priority,
         )
         self.task_added.emit(tid)
         self.log.emit(f"新建任务：{name or url[:60]}")
@@ -83,6 +95,10 @@ class DownloadManager(QObject):
 
     # ---------- scheduling ----------
     def schedule(self) -> None:
+        # 计划任务：不在下载时段内不启动新任务（学 FDM/XDM）
+        if not scheduler.downloads_allowed(
+                self.db.get_setting("download_window", "")):
+            return
         with self._lock:
             limit = self._max_concurrent()
             free = limit - len(self._running)
@@ -197,14 +213,36 @@ class DownloadManager(QObject):
                 fields["file_path"] = dl.file_path
             self.db.update_task(tid, **fields)
             self.task_updated.emit(tid, {"status": "paused", "speed": 0.0})
-        else:  # failed
+        else:  # failed：自动重试一次（网络抖动自愈）
+            retries = getattr(self, "_retries", None)
+            if retries is None:
+                retries = self._retries = {}
+            if retries.get(tid, 0) < 1:
+                retries[tid] = retries.get(tid, 0) + 1
+                self.db.update_task(tid, status="queued", speed=0.0,
+                                    error="下载失败，自动重试中…")
+                self.task_updated.emit(tid, {"status": "queued", "speed": 0.0})
+                self.schedule()
+                return
             fields = {"status": "failed", "speed": 0.0}
             if getattr(dl, "file_path", ""):
                 fields["file_path"] = dl.file_path
             self.db.update_task(tid, **fields)
             self.task_updated.emit(tid, {"status": "failed", "speed": 0.0})
             self.log.emit(f"失败：{cur['name'] or cur['url'][:60]}")
+        self._maybe_auto_shutdown()
         self.schedule()
+
+    def _maybe_auto_shutdown(self) -> None:
+        """全部任务完成且设置了完成动作 → 关机/休眠（学 FDM/XDM）。"""
+        action = self.db.get_setting("auto_shutdown", "none")
+        if action not in ("shutdown", "sleep"):
+            return
+        tasks = self.db.list_tasks()
+        if tasks and all(t["status"] in ("completed", "canceled")
+                         for t in tasks):
+            self.log.emit("全部下载完成，执行完成动作…")
+            scheduler.run_shutdown(action)
 
     # ---------- control ----------
     def pause_task(self, tid: int) -> None:
