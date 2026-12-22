@@ -103,7 +103,7 @@ class V12Test(unittest.TestCase):
         self.assertEqual(detect_kind(link), "ed2k")
         res = parse_link(link)
         self.assertEqual(res.files[0].size, 123456789)
-        self.assertIn("暂不支持", res.error)
+        self.assertTrue(res.ok)  # v1.4 起 ed2k 可建任务下载
         info = extract_share_info(
             "链接 https://pan.baidu.com/s/1abcDEF 提取码：x9y8")
         self.assertEqual(info, {"kind": "baidu", "share_id": "1abcDEF",
