@@ -12,6 +12,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
+def _safe_port(value) -> int:
+    try:
+        port = int(value)
+        return port if 0 < port < 65536 else 18080
+    except (TypeError, ValueError):
+        return 18080
+
+
 def main() -> None:
     try:
         from PySide6.QtWidgets import QApplication
@@ -23,12 +31,12 @@ def main() -> None:
     from app.core.library import Library
     from app.core.manager import DownloadManager
     from app.ui.main_window import MainWindow
-    from app.ui.theme import get_qss
+    from app.ui.theme import get_qss, resolve_mode
 
     app = QApplication(sys.argv)
     app.setApplicationName("迅羽")
     app.setStyle("Fusion")
-    app.setStyleSheet(get_qss())
+    app.setStyleSheet(get_qss("light"))  # 主窗口按设置/系统主题再切换
 
     db = Database()
     library = Library(db)
@@ -44,7 +52,7 @@ def main() -> None:
                 add_task=lambda url, name: manager.add_task(
                     url, name=name, kind=task_kind_for_url(url)),
                 list_tasks=db.list_tasks,
-                port=int(db.get_setting("local_api_port", "18080")),
+                port=_safe_port(db.get_setting("local_api_port", "18080")),
                 token=db.get_setting("local_api_token", ""),
             )
             print(f"迅羽本地接口已启动：{api.url}（POST /api/add）")
