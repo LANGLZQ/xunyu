@@ -39,13 +39,14 @@ class ResourceCard(QFrame):
         cat = self.res.get("category", "其他")
         color = CAT_COLOR.get(cat, "#86909C")
         chip = QLabel(cat)
+        r, g, b = (int(color[i:i + 2], 16) for i in (1, 3, 5))
         chip.setStyleSheet(
-            f"background:{color}1A;color:{color};border-radius:7px;"
-            "padding:3px 8px;font-size:11px;font-weight:600;"
-        )
+            f"background:rgba({r},{g},{b},0.10);color:{color};"
+            "border-radius:7px;padding:3px 8px;font-size:11px;"
+            "font-weight:600;")
         ext = self.res.get("ext", "").replace(".", "").upper() or "FILE"
         ext_lbl = QLabel(ext[:6])
-        ext_lbl.setStyleSheet("background:#F3F5F8;color:#86909C;border-radius:7px;padding:3px 8px;font-size:11px;")
+        ext_lbl.setObjectName("ExtLabel")
         top.addWidget(chip)
         top.addStretch(1)
         top.addWidget(ext_lbl)
@@ -63,15 +64,21 @@ class ResourceCard(QFrame):
         bottom = QHBoxLayout()
         bottom.setSpacing(6)
         size_lbl = QLabel(human_size(self.res.get("size", 0)))
-        size_lbl.setStyleSheet("color:#86909C;font-size:11px;background:transparent;")
+        size_lbl.setObjectName("MetaLabel")
         date = (self.res.get("created_at") or "")[:10]
         date_lbl = QLabel(date)
-        date_lbl.setStyleSheet("color:#B0B7C3;font-size:11px;background:transparent;")
+        date_lbl.setObjectName("MetaLabel")
         bottom.addWidget(size_lbl)
         bottom.addStretch(1)
         bottom.addWidget(date_lbl)
         root.addLayout(bottom)
 
+        note = (self.res.get("note") or "").strip()
+        if note:
+            note_lbl = QLabel(f"备注：{note}")
+            note_lbl.setObjectName("NoteLabel")
+            note_lbl.setToolTip(note)
+            root.addWidget(note_lbl)
         tags = (self.res.get("tags") or "").strip()
         if tags:
             tags_lbl = QLabel(" ".join(f"#{t}" for t in tags.split(",")[:3]))
