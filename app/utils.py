@@ -77,3 +77,17 @@ def pretty_time(iso: str) -> str:
     if not iso:
         return ""
     return iso.replace("T", " ")[:19]
+
+
+def human_eta(total: int, downloaded: int, speed_bps: float) -> str:
+    """预计剩余时间（学 AB/qBittorrent 的 ETA 显示）；算不出返回 ''。"""
+    if not total or total <= downloaded or not speed_bps or speed_bps <= 0:
+        return ""
+    secs = int((total - downloaded) / speed_bps)
+    if secs < 60:
+        return f"约 {max(secs, 1)} 秒"
+    if secs < 3600:
+        return f"约 {secs // 60} 分 {secs % 60:02d} 秒"
+    if secs < 86400:
+        return f"约 {secs // 3600} 小时 {(secs % 3600) // 60} 分"
+    return f"约 {secs // 86400} 天 {(secs % 86400) // 3600} 小时"

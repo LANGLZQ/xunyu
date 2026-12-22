@@ -21,6 +21,9 @@ DEFAULT_SETTINGS = {
     "max_concurrent": "10",  # 最大同时下载任务数（界面允许上限 10）
     "speed_limit": "0",  # KB/s, 0 = 不限速
     "clipboard_watch": "1",
+    # v1.5 剪贴板动作：prompt=横幅提示添加（默认，不打扰）/ auto=旧行为
+    # （磁力/ed2k 自动建任务、网盘自动跳解析页，http/ftp 仍提示）
+    "clipboard_action": "prompt",
     # v1.2 计划任务/流量模式（学 FDM/XDM）
     "download_window": "",        # 如 23:00-07:00，空=全天可下载
     "slow_window": "",            # 慢速时段，如 09:00-18:00
@@ -32,6 +35,14 @@ DEFAULT_SETTINGS = {
     "local_api_port": "18080",
     "local_api_token": "",
     "auto_library": "1",
+    # v1.4 界面主题 light/dark/system、ed2k 服务器（用户自备，每行 ip:port）
+    "ui_theme": "system",
+    # v1.6 托盘与通知（学 Motrix/qBittorrent）：完成/失败系统通知默认开，
+    # 关闭窗口最小化到托盘默认关（不改变原有关闭习惯，用户自己开）
+    "notify_on_complete": "1",
+    "close_to_tray": "0",
+    "task_sort": "added_desc",
+    "ed2k_servers": "",
     # 各网盘 Cookie（设置页可维护；解析页按链接类型自动匹配）
     "quark_cookie": "",
     "baidu_cookie": "",
