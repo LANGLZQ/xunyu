@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import threading
+from urllib.parse import urlparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Optional
 
@@ -52,10 +53,10 @@ class LocalApi:
             def do_GET(self):
                 if not self._auth_ok():
                     return self._send(401, {"ok": False, "error": "token 错误"})
-                if self.path == "/api/health":
+                if urlparse(self.path).path == "/api/health":
                     return self._send(200, {"ok": True, "app": "xunyu",
                                             "version": __version__})
-                if self.path == "/api/tasks":
+                if urlparse(self.path).path == "/api/tasks":
                     tasks = api.list_tasks() if api.list_tasks else []
                     brief = [{k: t.get(k) for k in
                               ("id", "name", "status", "downloaded", "total_size")}
@@ -66,16 +67,23 @@ class LocalApi:
             def do_POST(self):
                 if not self._auth_ok():
                     return self._send(401, {"ok": False, "error": "token 错误"})
-                if self.path != "/api/add":
+                if urlparse(self.path).path != "/api/add":
                     return self._send(404, {"ok": False, "error": "未知接口"})
                 try:
                     length = int(self.headers.get("Content-Length") or 0)
+                    if length < 0 or length > 65536:
+                        return self._send(413, {"ok": False,
+                                                "error": "请求体过大"})
                     data = json.loads(self.rfile.read(length) or b"{}")
+                    if not isinstance(data, dict):
+                        raise ValueError("not a dict")
                 except Exception:
                     return self._send(400, {"ok": False, "error": "JSON 无效"})
                 url = str(data.get("url") or "").strip()
-                if not (url.startswith(("http://", "https://", "magnet:"))):
-                    return self._send(400, {"ok": False, "error": "url 无效"})
+                if not url.startswith(("http://", "https://", "magnet:",
+                                       "ftp://", "ftps://", "ed2k://")):
+                    return self._send(400, {"ok": False,
+                                            "error": "url 无效（支持 http/https/ftp/magnet/ed2k）"})
                 tid = api.add_task(url, str(data.get("name") or ""))
                 return self._send(200, {"ok": True, "task_id": tid})
 

@@ -30,28 +30,28 @@ CLOUD_PROVIDERS: tuple[CloudProvider, ...] = (
         name="百度网盘",
         cookie_key="baidu_cookie",
         placeholder="百度网盘 Cookie：登录 pan.baidu.com 后复制（含 BDUSS / STOKEN）",
-        hint="百度分享链接解析器后续接入时使用",
+        hint="v1.4 起可用自己的 Cookie 解析分享（列文件；直链以接口返回为准）",
     ),
     CloudProvider(
         id="aliyun",
         name="阿里云盘",
         cookie_key="aliyun_cookie",
         placeholder="阿里云盘 Cookie：登录 alipan.com 后从浏览器请求头复制",
-        hint="阿里云盘分享链接解析器后续接入时使用",
+        hint="接口需签名，暂为识别+浏览器引导；Cookie 先保存备用",
     ),
     CloudProvider(
         id="xunlei",
         name="迅雷云盘",
         cookie_key="xunlei_cookie",
         placeholder="迅雷云盘 Cookie：登录 pan.xunlei.com 后从浏览器请求头复制",
-        hint="预留：迅雷分享链接解析器后续接入",
+        hint="接口带验证码，暂为识别+浏览器引导；Cookie 先保存备用",
     ),
     CloudProvider(
         id="p123",
         name="123云盘",
         cookie_key="p123_cookie",
         placeholder="123云盘 Cookie：登录 123pan.com 后从浏览器请求头复制",
-        hint="预留：123云盘分享链接解析器后续接入",
+        hint="v1.4 起可解析分享并换直链（Cookie 可选）",
     ),
 )
 

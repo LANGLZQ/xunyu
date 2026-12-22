@@ -36,6 +36,13 @@ class RateLimiter:
         self._allowance = self.rate
         self._last = time.monotonic()
 
+    def set_rate(self, rate_bps: float) -> None:
+        """运行中调整限速（v1.6 单任务限速即时生效）。"""
+        with self._lock:
+            self.rate = max(0.0, float(rate_bps))
+            self._allowance = min(self._allowance, self.rate) if self.rate else 0.0
+            self._last = time.monotonic()
+
     def consume(self, n: int) -> None:
         if self.rate <= 0:
             return
@@ -142,7 +149,11 @@ def probe(url: str, headers: dict) -> ProbeResult:
                 res.total = 0
             res.ok = True
         else:
-            res.error = f"HTTP {r.status_code}"
+            hint = {401: "需要登录/授权", 403: "服务器拒绝访问（可能链接已过期或需登录）",
+                    404: "文件不存在（链接可能已失效）",
+                    410: "链接已过期", 429: "请求太频繁，稍后再试"}.get(
+                        r.status_code, "")
+            res.error = f"HTTP {r.status_code}" + (f"：{hint}" if hint else "")
     finally:
         r.close()
     return res

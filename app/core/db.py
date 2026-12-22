@@ -71,6 +71,26 @@ class Database:
         if "priority" not in cols:  # v1.2 任务优先级（学 FDM/IDM）
             self._conn.execute(
                 "ALTER TABLE tasks ADD COLUMN priority INTEGER NOT NULL DEFAULT 0")
+        # v1.5 下载笔记：任务备注/标签 + 凭据箱引用（密码本身不进任务表）
+        if "note" not in cols:
+            self._conn.execute(
+                "ALTER TABLE tasks ADD COLUMN note TEXT NOT NULL DEFAULT ''")
+        if "tags" not in cols:
+            self._conn.execute(
+                "ALTER TABLE tasks ADD COLUMN tags TEXT NOT NULL DEFAULT ''")
+        if "credential_host" not in cols:
+            self._conn.execute(
+                "ALTER TABLE tasks ADD COLUMN credential_host TEXT NOT NULL DEFAULT ''")
+        # v1.6 单任务限速 + 校验和（期望值/已验证实际值）
+        if "speed_limit_kbps" not in cols:
+            self._conn.execute(
+                "ALTER TABLE tasks ADD COLUMN speed_limit_kbps INTEGER NOT NULL DEFAULT 0")
+        if "expected_sha256" not in cols:
+            self._conn.execute(
+                "ALTER TABLE tasks ADD COLUMN expected_sha256 TEXT NOT NULL DEFAULT ''")
+        if "sha256" not in cols:
+            self._conn.execute(
+                "ALTER TABLE tasks ADD COLUMN sha256 TEXT NOT NULL DEFAULT ''")
 
     # ---------- settings ----------
     def _seed_settings(self) -> None:
@@ -114,19 +134,27 @@ class Database:
         total_size: int = 0,
         status: str = "queued",
         priority: int = 0,
+        note: str = "",
+        tags: str = "",
+        credential_host: str = "",
+        speed_limit_kbps: int = 0,
+        expected_sha256: str = "",
     ) -> int:
         with self._lock:
             cur = self._conn.execute(
-                "INSERT INTO tasks(url, name, save_dir, kind, total_size, status, added_at, priority) "
-                "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
-                (url, name, save_dir, kind, total_size, status, now_iso(), int(priority)),
+                "INSERT INTO tasks(url, name, save_dir, kind, total_size, status, added_at, priority, note, tags, credential_host, speed_limit_kbps, expected_sha256) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (url, name, save_dir, kind, total_size, status, now_iso(),
+                 int(priority), note, tags, credential_host,
+                 max(0, int(speed_limit_kbps)), expected_sha256),
             )
             self._conn.commit()
             return int(cur.lastrowid)
 
     _TASK_COLS = {"url", "name", "save_dir", "file_path", "total_size",
                   "downloaded", "status", "kind", "error", "speed", "priority",
-                  "added_at", "completed_at"}
+                  "added_at", "completed_at", "note", "tags", "credential_host",
+                  "speed_limit_kbps", "expected_sha256", "sha256"}
     _RES_COLS = {"path", "name", "ext", "category", "size", "tags", "note"}
 
     def update_task(self, task_id: int, **fields: Any) -> None:
@@ -146,16 +174,22 @@ class Database:
             ).fetchone()
         return dict(row) if row else None
 
-    def list_tasks(self, status: Optional[str] = None) -> list[dict]:
+    def list_tasks(self, status: Optional[str] = None,
+                   keyword: str = "") -> list[dict]:
+        """任务列表；keyword 匹配名称/链接/备注/标签（v1.5 下载笔记搜索）。"""
+        sql = "SELECT * FROM tasks WHERE 1=1"
+        args: list[Any] = []
+        if status:
+            sql += " AND status=?"
+            args.append(status)
+        if keyword:
+            like = "%" + keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            sql += (" AND (name LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\'"
+                    " OR note LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\')")
+            args += [like, like, like, like]
+        sql += " ORDER BY priority DESC, id DESC" if status else " ORDER BY id DESC"
         with self._lock:
-            if status:
-                rows = self._conn.execute(
-                    "SELECT * FROM tasks WHERE status=? ORDER BY priority DESC, id DESC", (status,)
-                ).fetchall()
-            else:
-                rows = self._conn.execute(
-                    "SELECT * FROM tasks ORDER BY id DESC"
-                ).fetchall()
+            rows = self._conn.execute(sql, args).fetchall()
         return [dict(r) for r in rows]
 
     def delete_task(self, task_id: int) -> None:
@@ -230,6 +264,13 @@ class Database:
         with self._lock:
             self._conn.execute("DELETE FROM resources WHERE id=?", (rid,))
             self._conn.commit()
+
+    def get_resource_by_path(self, path: str) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM resources WHERE path=?", (path,)
+            ).fetchone()
+        return dict(row) if row else None
 
     def resource_paths(self) -> set[str]:
         with self._lock:
