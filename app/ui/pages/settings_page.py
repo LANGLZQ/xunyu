@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -21,12 +22,17 @@ from PySide6.QtWidgets import (
 from app import config
 from app.core.db import Database
 from app.core.providers import CLOUD_PROVIDERS
+from app.core.vault import CredentialVault, VaultError
 
 
 class SettingsPage(QWidget):
-    def __init__(self, db: Database, parent=None):
+    theme_changed = Signal(str)
+
+    def __init__(self, db: Database, vault=None, parent=None):
         super().__init__(parent)
         self.db = db
+        # 与下载管理器共用同一凭据箱实例（主窗口传入），解锁状态一致
+        self.vault = vault if vault is not None else CredentialVault(db)
         self.cookie_edits: dict[str, QLineEdit] = {}
         self._build()
         self._load()
@@ -118,10 +124,84 @@ class SettingsPage(QWidget):
         self.auto_shutdown_edit.setPlaceholderText("none")
         cv.addWidget(self.auto_shutdown_edit)
 
+        cv.addWidget(self._label("界面主题"))
+        self.theme_combo = QComboBox()
+        self.theme_combo.addItem("跟随系统", "system")
+        self.theme_combo.addItem("浅色", "light")
+        self.theme_combo.addItem("深色", "dark")
+        cv.addWidget(self.theme_combo)
+        cv.addWidget(self._label(
+            "ed2k 服务器（下载电驴链接找源用，每行 ip:port 或 "
+            "ed2k://|server|ip|port|/；迅羽不内置服务器列表）"))
+        self.ed2k_edit = QLineEdit()
+        self.ed2k_edit.setPlaceholderText("例如 1.2.3.4:4661（多个用空格或分号分隔）")
+        cv.addWidget(self.ed2k_edit)
+        self.chk_notify = QCheckBox("下载完成/失败时系统通知（托盘气泡，不弹窗打扰）")
+        self.chk_close_tray = QCheckBox("关闭窗口时最小化到托盘（后台继续下载，托盘菜单可退出）")
+        cv.addWidget(self.chk_notify)
+        cv.addWidget(self.chk_close_tray)
         self.chk_auto_lib = QCheckBox("下载完成后自动加入资源库")
-        self.chk_clip = QCheckBox("监听剪贴板（复制磁力/网盘分享链接时自动新建或跳转解析）")
+        self.chk_clip = QCheckBox("监听剪贴板（识别下载链接/截图）")
         cv.addWidget(self.chk_auto_lib)
         cv.addWidget(self.chk_clip)
+        cv.addWidget(self._label(
+            "剪贴板识别到链接时：提示添加=下载页横幅确认（推荐，不打扰）；"
+            "自动=磁力/ed2k 自动建任务、网盘自动跳解析（http/ftp 仍提示，防误下网页）"))
+        self.clip_action_combo = QComboBox()
+        self.clip_action_combo.addItem("横幅提示，确认后添加（推荐）", "prompt")
+        self.clip_action_combo.addItem("自动添加磁力/ed2k、网盘自动跳转", "auto")
+        cv.addWidget(self.clip_action_combo)
+
+        # v1.5 下载凭据箱（密码箱的契合变体：只存下载账号密码）
+        cv.addSpacing(4)
+        cv.addWidget(self._label(
+            "下载凭据箱：ftp/http 链接里的密码加密保存（主密码派生密钥），"
+            "任务里不再明文存密码；只保护下载凭据，不替代专业密码管理器，"
+            "主密码忘了无法恢复"))
+        self.vault_status = QLabel("")
+        self.vault_status.setObjectName("Hint")
+        self.vault_status.setWordWrap(True)
+        cv.addWidget(self.vault_status)
+        vault_row = QHBoxLayout()
+        vault_row.setSpacing(10)
+        self.vault_master_edit = QLineEdit()
+        self.vault_master_edit.setEchoMode(QLineEdit.Password)
+        self.vault_master_edit.setPlaceholderText("主密码（至少 6 位）")
+        self.btn_vault_unlock = QPushButton("创建/解锁")
+        self.btn_vault_unlock.setObjectName("Ghost")
+        self.btn_vault_unlock.setCursor(Qt.PointingHandCursor)
+        self.btn_vault_unlock.clicked.connect(self._vault_unlock)
+        self.btn_vault_lock = QPushButton("锁定")
+        self.btn_vault_lock.setObjectName("Ghost")
+        self.btn_vault_lock.setCursor(Qt.PointingHandCursor)
+        self.btn_vault_lock.clicked.connect(self._vault_lock)
+        vault_row.addWidget(self.vault_master_edit, 1)
+        vault_row.addWidget(self.btn_vault_unlock)
+        vault_row.addWidget(self.btn_vault_lock)
+        cv.addLayout(vault_row)
+        cred_row = QHBoxLayout()
+        cred_row.setSpacing(10)
+        self.cred_host_edit = QLineEdit()
+        self.cred_host_edit.setPlaceholderText("主机，如 ftp.example.com")
+        self.cred_user_edit = QLineEdit()
+        self.cred_user_edit.setPlaceholderText("用户名")
+        self.cred_pass_edit = QLineEdit()
+        self.cred_pass_edit.setEchoMode(QLineEdit.Password)
+        self.cred_pass_edit.setPlaceholderText("密码")
+        self.btn_cred_add = QPushButton("添加凭据")
+        self.btn_cred_add.setObjectName("Ghost")
+        self.btn_cred_add.setCursor(Qt.PointingHandCursor)
+        self.btn_cred_add.clicked.connect(self._cred_add)
+        cred_row.addWidget(self.cred_host_edit, 2)
+        cred_row.addWidget(self.cred_user_edit, 1)
+        cred_row.addWidget(self.cred_pass_edit, 1)
+        cred_row.addWidget(self.btn_cred_add)
+        cv.addLayout(cred_row)
+        self.cred_list_host = QWidget()
+        self.cred_list_layout = QVBoxLayout(self.cred_list_host)
+        self.cred_list_layout.setContentsMargins(0, 0, 0, 0)
+        self.cred_list_layout.setSpacing(6)
+        cv.addWidget(self.cred_list_host)
 
         # 多网盘 Cookie
         cv.addSpacing(4)
@@ -171,22 +251,39 @@ class SettingsPage(QWidget):
     @staticmethod
     def _label(text: str) -> QLabel:
         lbl = QLabel(text)
+        lbl.setWordWrap(True)  # 长说明在窄窗口换行，不把卡片撑出界
         lbl.setStyleSheet("font-size:12px;color:#86909C;background:transparent;")
         return lbl
 
+    def _int_setting(self, key: str, default: int) -> int:
+        try:
+            return int(self.db.get_setting(key, str(default)) or default)
+        except (TypeError, ValueError):
+            return default
+
     def _load(self) -> None:
         self.dir_edit.setText(self.db.get_setting("download_dir", str(config.DEFAULT_DOWNLOAD_DIR)))
-        self.threads_spin.setValue(int(self.db.get_setting("threads", "8") or 8))
-        self.concurrent_spin.setValue(int(self.db.get_setting("max_concurrent", "3") or 3))
-        self.speed_spin.setValue(int(self.db.get_setting("speed_limit", "0") or 0))
+        self.threads_spin.setValue(self._int_setting("threads", 8))
+        self.concurrent_spin.setValue(self._int_setting("max_concurrent", 3))
+        self.speed_spin.setValue(self._int_setting("speed_limit", 0))
+        self.chk_notify.setChecked(self.db.get_setting("notify_on_complete", "1") == "1")
+        self.chk_close_tray.setChecked(self.db.get_setting("close_to_tray", "0") == "1")
         self.chk_auto_lib.setChecked(self.db.get_setting("auto_library", "1") == "1")
         self.chk_clip.setChecked(self.db.get_setting("clipboard_watch", "1") == "1")
+        idx = self.clip_action_combo.findData(
+            self.db.get_setting("clipboard_action", "prompt"))
+        self.clip_action_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self._refresh_vault()
         self.download_window_edit.setText(self.db.get_setting("download_window", ""))
         self.slow_window_edit.setText(self.db.get_setting("slow_window", ""))
-        self.slow_speed_spin.setValue(int(self.db.get_setting("slow_speed_limit", "512") or 512))
+        self.slow_speed_spin.setValue(self._int_setting("slow_speed_limit", 512))
         self.chk_category_dir.setChecked(self.db.get_setting("auto_category_dir", "0") == "1")
         self.chk_local_api.setChecked(self.db.get_setting("local_api", "1") == "1")
         self.auto_shutdown_edit.setText(self.db.get_setting("auto_shutdown", "none"))
+        theme = self.db.get_setting("ui_theme", "system")
+        idx = self.theme_combo.findData(theme)
+        self.theme_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.ed2k_edit.setText(self.db.get_setting("ed2k_servers", ""))
         for p in CLOUD_PROVIDERS:
             self.cookie_edits[p.id].setText(self.db.get_setting(p.cookie_key, ""))
 
@@ -202,8 +299,12 @@ class SettingsPage(QWidget):
         self.db.set_setting("threads", self.threads_spin.value())
         self.db.set_setting("max_concurrent", self.concurrent_spin.value())
         self.db.set_setting("speed_limit", self.speed_spin.value())
+        self.db.set_setting("notify_on_complete", "1" if self.chk_notify.isChecked() else "0")
+        self.db.set_setting("close_to_tray", "1" if self.chk_close_tray.isChecked() else "0")
         self.db.set_setting("auto_library", "1" if self.chk_auto_lib.isChecked() else "0")
         self.db.set_setting("clipboard_watch", "1" if self.chk_clip.isChecked() else "0")
+        self.db.set_setting("clipboard_action",
+                            self.clip_action_combo.currentData() or "prompt")
         self.db.set_setting("download_window", self.download_window_edit.text().strip())
         self.db.set_setting("slow_window", self.slow_window_edit.text().strip())
         self.db.set_setting("slow_speed_limit", self.slow_speed_spin.value())
@@ -213,4 +314,98 @@ class SettingsPage(QWidget):
         self.db.set_setting("auto_shutdown", act if act in ("shutdown", "sleep") else "none")
         for p in CLOUD_PROVIDERS:
             self.db.set_setting(p.cookie_key, self.cookie_edits[p.id].text().strip())
-        self.saved_lbl.setText("已保存")
+        theme = self.theme_combo.currentData() or "system"
+        self.db.set_setting("ui_theme", theme)
+        self.db.set_setting("ed2k_servers", self.ed2k_edit.text().strip())
+        self.theme_changed.emit(theme)
+        # Cookie 格式提醒（只报键名不报值）
+        from app.core.cloud import validate_cookie
+        warns = []
+        for p in CLOUD_PROVIDERS:
+            val = self.cookie_edits[p.id].text().strip()
+            if val:
+                ok, hint = validate_cookie(p.id, val)
+                if not ok:
+                    warns.append(f"{p.name}：{hint}")
+        self.saved_lbl.setText(
+            "已保存" + ("；" + "；".join(warns) if warns else ""))
+
+
+    # ---------- v1.5 凭据箱 ----------
+    def _refresh_vault(self) -> None:
+        while self.cred_list_layout.count():
+            item = self.cred_list_layout.takeAt(0)
+            w = item.widget()
+            if w:
+                w.setParent(None)
+                w.deleteLater()
+        if not self.vault.exists():
+            self.vault_status.setText(
+                "还没有凭据箱：设一个主密码点「创建/解锁」即可。"
+                "解锁期间新建带密码的 ftp/http 任务，密码会自动存进凭据箱。")
+            self.btn_vault_lock.setEnabled(False)
+            return
+        if not self.vault.unlocked:
+            self.vault_status.setText(
+                "凭据箱已锁定：输入主密码解锁后才能查看/添加凭据，"
+                "以及下载密码存在箱里的任务。")
+            self.btn_vault_lock.setEnabled(False)
+            return
+        self.btn_vault_lock.setEnabled(True)
+        entries = self.vault.list_entries()
+        self.vault_status.setText(
+            f"凭据箱已解锁，共 {len(entries)} 条凭据（密码永不显示）。"
+            "用完可点「锁定」。")
+        for e in entries:
+            row = QHBoxLayout()
+            lbl = QLabel(f"{e['host']} · {e['username']}"
+                         + (f" · {e['note']}" if e["note"] else ""))
+            lbl.setObjectName("Hint")
+            btn = QPushButton("删除")
+            btn.setObjectName("DangerGhost")
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.clicked.connect(
+                lambda _=False, h=e["host"], u=e["username"]:
+                self._cred_remove(h, u))
+            row.addWidget(lbl, 1)
+            row.addWidget(btn)
+            host_w = QWidget()
+            host_w.setLayout(row)
+            self.cred_list_layout.addWidget(host_w)
+
+    def _vault_unlock(self) -> None:
+        master = self.vault_master_edit.text()
+        try:
+            if self.vault.exists():
+                self.vault.unlock(master)
+            else:
+                self.vault.create(master)
+        except VaultError as e:
+            self.vault_status.setText(str(e))
+            return
+        self.vault_master_edit.clear()
+        self._refresh_vault()
+
+    def _vault_lock(self) -> None:
+        self.vault.lock()
+        self.vault_master_edit.clear()
+        self._refresh_vault()
+
+    def _cred_add(self) -> None:
+        try:
+            self.vault.add_entry(
+                self.cred_host_edit.text(), self.cred_user_edit.text().strip(),
+                self.cred_pass_edit.text())
+        except VaultError as e:
+            self.vault_status.setText(str(e))
+            return
+        self.cred_pass_edit.clear()
+        self._refresh_vault()
+
+    def _cred_remove(self, host: str, username: str) -> None:
+        try:
+            self.vault.remove_entry(host, username)
+        except VaultError as e:
+            self.vault_status.setText(str(e))
+            return
+        self._refresh_vault()

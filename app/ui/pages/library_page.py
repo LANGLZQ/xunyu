@@ -1,10 +1,10 @@
 """资源库页：卡片网格、分类筛选、搜索、导入、拖拽."""
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QBuffer, QIODevice, Qt
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
@@ -20,6 +20,8 @@ from PySide6.QtWidgets import (
 )
 
 from app.core.library import Library
+from app.core.media import PlaybackStore, is_media, open_with_system_player
+from app.ui.player_dialog import open_media
 from app.ui.widgets.flowlayout import FlowLayout
 from app.ui.widgets.resource_card import ResourceCard
 from app.utils import human_size
@@ -58,7 +60,7 @@ class LibraryPage(QWidget):
         self.search = QLineEdit()
         self.search.setObjectName("SearchBox")
         self.search.setPlaceholderText("搜索文件名 / 标签 / 备注")
-        self.search.setFixedWidth(230)
+        self.search.setFixedWidth(190)
         self.search.textChanged.connect(self.refresh)
         head.addWidget(self.search)
 
@@ -70,6 +72,20 @@ class LibraryPage(QWidget):
         self.btn_import_dir.setObjectName("Ghost")
         self.btn_import_dir.setCursor(Qt.PointingHandCursor)
         self.btn_import_dir.clicked.connect(self._import_dir)
+        # v1.5 截图/图片收藏：剪贴板截图一键入库、图片文件复制收藏
+        self.btn_paste_shot = QPushButton("粘贴截图入库")
+        self.btn_paste_shot.setObjectName("Primary")
+        self.btn_paste_shot.setCursor(Qt.PointingHandCursor)
+        self.btn_paste_shot.setToolTip(
+            "把剪贴板里的截图/图片保存到资源库（也可在此页按 Ctrl+V）")
+        self.btn_paste_shot.clicked.connect(self.paste_clipboard_image)
+        self.btn_import_image = QPushButton("收藏图片")
+        self.btn_import_image.setObjectName("Ghost")
+        self.btn_import_image.setCursor(Qt.PointingHandCursor)
+        self.btn_import_image.setToolTip("把图片文件复制一份进截图收藏目录并登记")
+        self.btn_import_image.clicked.connect(self._import_images)
+        head.addWidget(self.btn_paste_shot)
+        head.addWidget(self.btn_import_image)
         head.addWidget(self.btn_import_file)
         head.addWidget(self.btn_import_dir)
         root.addLayout(head)
@@ -133,7 +149,7 @@ class LibraryPage(QWidget):
 
         stats = self.library.stats()
         self.stat_lbl.setText(
-            f"共 {stats['count']} 个文件 · {human_size(stats['total_size'])} · 双击打开，右键管理"
+            f"共 {stats['count']} 个文件 · {human_size(stats['total_size'])} · 双击打开/播放，右键管理"
         )
         has = bool(rows)
         self.scroll.setVisible(has)
@@ -152,6 +168,59 @@ class LibraryPage(QWidget):
             n = self.library.import_paths([d])
             self._notify_import(n)
 
+    # ---------- v1.5 截图/图片收藏 ----------
+    def paste_clipboard_image(self) -> bool:
+        """剪贴板图片 → PNG 字节 → 资源库。成功返回 True。"""
+        clip = QGuiApplication.clipboard()
+        try:
+            img = clip.image()
+        except Exception:  # noqa: BLE001
+            img = None
+        if img is None or img.isNull():
+            QMessageBox.information(
+                self, "没有图片",
+                "剪贴板里没有图片。先用系统截图（Win+Shift+S）截一张，"
+                "或复制一张图片，再点「粘贴截图入库」。")
+            return False
+        buf = QBuffer()
+        buf.open(QIODevice.WriteOnly)
+        img.save(buf, "PNG")
+        data = bytes(buf.data())
+        buf.close()
+        rid = self.library.import_image_bytes(data, tags="截图")
+        if rid is None:
+            QMessageBox.warning(self, "保存失败", "这张图片没能保存，请重试。")
+            return False
+        self.current_cat = "图片"
+        self._update_cat_style()
+        self.refresh()
+        self.stat_lbl.setText("截图已保存到资源库（图片分类）· " + self.stat_lbl.text())
+        return True
+
+    def _import_images(self) -> None:
+        files, _ = QFileDialog.getOpenFileNames(
+            self, "选择要收藏的图片", "",
+            "图片 (*.png *.jpg *.jpeg *.gif *.bmp *.webp)")
+        if not files:
+            return
+        n = 0
+        for f in files:
+            if self.library.import_image_file(f) is not None:
+                n += 1
+        self.current_cat = "图片"
+        self._update_cat_style()
+        self.refresh()
+        self.stat_lbl.setText(
+            f"已收藏 {n} 张图片（重复图片只保留一份）· " + self.stat_lbl.text())
+
+    def keyPressEvent(self, event):  # noqa: N802
+        from PySide6.QtGui import QKeySequence
+        if event.matches(QKeySequence.Paste):
+            if self.paste_clipboard_image():
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
     def _notify_import(self, n: int) -> None:
         self.refresh()
         if n == 0:
@@ -165,16 +234,22 @@ class LibraryPage(QWidget):
         if not p.exists():
             QMessageBox.warning(self, "文件不存在", f"找不到文件：\n{p}")
             return
-        try:
-            os.startfile(str(p))  # type: ignore[attr-defined]
-        except Exception as e:  # noqa: BLE001
-            QMessageBox.warning(self, "打开失败", str(e))
+        if is_media(str(p)):
+            store = PlaybackStore(self.library.db.get_setting,
+                                  self.library.db.set_setting)
+            open_media(self, str(p), store)
+            return
+        ok, err = open_with_system_player(str(p))
+        if not ok:
+            QMessageBox.warning(self, "打开失败", err)
 
     def _show_menu(self, rid: int, pos) -> None:
         row = self.library.db.get_resource(rid)
         if not row:
             return
         menu = QMenu(self)
+        act_play = (menu.addAction("播放（记住位置）")
+                    if is_media(row["path"]) else None)
         act_open = menu.addAction("打开文件")
         act_dir = menu.addAction("打开所在文件夹")
         act_tag = menu.addAction("编辑标签")
@@ -182,15 +257,14 @@ class LibraryPage(QWidget):
         menu.addSeparator()
         act_del = menu.addAction("从资源库移除")
         chosen = menu.exec(pos)
-        if chosen == act_open:
+        if act_play is not None and chosen == act_play:
+            self._open_resource(rid)
+        elif chosen == act_open:
             self._open_resource(rid)
         elif chosen == act_dir:
             p = Path(row["path"])
             if p.exists():
-                try:
-                    os.startfile(str(p.parent))  # type: ignore[attr-defined]
-                except Exception:  # noqa: BLE001
-                    pass
+                open_with_system_player(str(p.parent))
         elif chosen == act_tag:
             text, ok = QInputDialog.getText(
                 self, "编辑标签", "多个标签用逗号分隔：", text=row.get("tags", "")

@@ -18,10 +18,12 @@ from PySide6.QtWidgets import (
 )
 
 from app.core.db import Database
+from app.core import cloud
 from app.core.link_parser import (
     ParseResult,
     ParsedFile,
     detect_kind,
+    fetch_p123_download_url,
     fetch_quark_download_url,
     parse_link,
 )
@@ -75,7 +77,7 @@ class ParsePage(QWidget):
 
         title = QLabel("链接解析")
         title.setObjectName("PageTitle")
-        sub = QLabel("支持 HTTP(S) 直链、.m3u8 流媒体、ftp:// 文件、magnet 磁力、夸克分享链接；Cookie 按链接类型自动匹配")
+        sub = QLabel("支持直链、.m3u8、ftp://、magnet、ed2k、夸克/百度/123 分享；阿里/迅雷为识别+浏览器引导；Cookie 按链接自动匹配")
         sub.setObjectName("PageSub")
         root.addWidget(title)
         root.addWidget(sub)
@@ -88,7 +90,7 @@ class ParsePage(QWidget):
         cv.setSpacing(10)
         self.input = QPlainTextEdit()
         self.input.setPlaceholderText(
-            "粘贴链接，例如：\nhttps://pan.quark.cn/s/xxxx  提取码：1234\n或 https://example.com/file.zip\n或 https://example.com/video.m3u8 / ftp://host/file.zip\n或 magnet:?xt=urn:btih:..."
+            "粘贴链接或整段分享文案，例如：\nhttps://pan.quark.cn/s/xxxx  提取码：1234\n或 https://example.com/file.zip / video.m3u8 / ftp://host/file.zip\n或 magnet:?xt=urn:btih:... / ed2k://|file|...|/"
         )
         self.input.setFixedHeight(74)
         self.input.textChanged.connect(self._on_input_changed)
@@ -109,6 +111,12 @@ class ParsePage(QWidget):
         self.btn_parse.setCursor(Qt.PointingHandCursor)
         self.btn_parse.clicked.connect(self._on_parse)
         row.addWidget(self.btn_parse)
+        self.btn_browser = QPushButton("在浏览器打开")
+        self.btn_browser.setObjectName("Ghost")
+        self.btn_browser.setCursor(Qt.PointingHandCursor)
+        self.btn_browser.setToolTip("网盘分享在浏览器里登录自己的账号打开/转存")
+        self.btn_browser.clicked.connect(self._open_in_browser)
+        row.addWidget(self.btn_browser)
         cv.addLayout(row)
         root.addWidget(card)
 
@@ -173,6 +181,16 @@ class ParsePage(QWidget):
             self.db.set_setting(old.cookie_key, self.cookie.text().strip())
         self._load_cookie_for(prov.id)
 
+    def _open_in_browser(self) -> None:
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        links = cloud.extract_links(self.input.toPlainText())
+        http_links = [u for u in links if u.startswith(("http://", "https://"))]
+        if not http_links:
+            QMessageBox.information(self, "提示", "输入框里没有可打开的 http(s) 链接。")
+            return
+        QDesktopServices.openUrl(QUrl(http_links[0]))
+
     def _on_parse(self) -> None:
         text = self.input.toPlainText().strip()
         if not text:
@@ -215,6 +233,7 @@ class ParsePage(QWidget):
         self.status_lbl.setText(
             f"解析成功 · 类型：{res.kind} · {layer}：{len(res.files)} 个"
             + (f" · 标题：{res.title}" if res.title else "")
+            + (f"\n{res.extra.get('note')}" if res.extra.get("note") else "")
         )
         self.result_box.setVisible(True)
         self.empty_lbl.setVisible(False)
@@ -276,6 +295,27 @@ class ParsePage(QWidget):
             elif res.kind == "magnet":
                 self.manager.add_task(url=f.download_url, name=f.name, kind="bt")
                 ok_count += 1
+            elif res.kind == "ed2k":
+                self.manager.add_task(url=f.download_url, name=f.name,
+                                      kind="ed2k", total_size=f.size)
+                ok_count += 1
+            elif res.kind == "baidu":
+                if f.download_url:
+                    self.manager.add_task(url=f.download_url, name=f.name,
+                                          kind="http")
+                    ok_count += 1
+                else:
+                    errors.append(
+                        f"{f.name}：百度未返回直链，请点「在浏览器打开」"
+                        "用自己的账号下载/转存")
+            elif res.kind == "p123":
+                url, err = fetch_p123_download_url(
+                    res.extra.get("share_key", ""), f, cookie)
+                if url:
+                    self.manager.add_task(url=url, name=f.name, kind="http")
+                    ok_count += 1
+                else:
+                    errors.append(f"{f.name}：{err}")
             elif res.kind == "quark":
                 url, err = fetch_quark_download_url(
                     res.extra.get("pwd_id", ""),
