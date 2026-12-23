@@ -179,3 +179,30 @@ def parse_import(data) -> tuple[list[dict], int]:
         })
     skipped += max(0, len(raw) - MAX_IMPORT)
     return items, skipped
+
+
+# ---------- 已完成文件缺失检测（学 Motrix 2.6） ----------
+def task_file_state(task: dict) -> str:
+    """已完成任务的成品文件状态：ok / missing / unknown。
+    权限错误不算缺失（Motrix 2.6 同款取舍）；非已完成或无路径为 unknown。
+    文件恢复到原路径后自动变回 ok，不改任务记录本身。"""
+    import os
+    if task.get("status") != "completed":
+        return "unknown"
+    path = task.get("file_path") or ""
+    if not path:
+        return "unknown"
+    try:
+        os.stat(path)
+        return "ok"
+    except FileNotFoundError:
+        return "missing"
+    except OSError:  # 权限/网络盘抖动等：不能证明文件没了
+        return "unknown"
+
+
+def annotate_missing(tasks: list[dict]) -> list[dict]:
+    """给任务 dict 标注 file_missing（仅已完成且确证缺失时 True）。"""
+    for t in tasks:
+        t["file_missing"] = task_file_state(t) == "missing"
+    return tasks

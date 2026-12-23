@@ -179,6 +179,40 @@ class DownloadManager(QObject):
                 "cloud": parsed.cloud, "invalid": parsed.invalid,
                 "truncated": parsed.truncated, "total": len(parsed.items)}
 
+    def add_playlist_entries(self, entries, template: str = "",
+                             playlist_title: str = "",
+                             note: str = "") -> dict:
+        """播放列表条目批量入队（v1.7，学 yt-dlp 播放列表）。
+
+        entries 为 PlaylistEntry 列表（已去重/限条数）；这里再走
+        add_task 的重复检测，文件名按模板渲染并清洗防穿越。
+        """
+        from pathlib import Path as _P
+
+        from app.core.media_probe import MAX_PLAYLIST_ENTRIES
+        from app.core.naming import render_output_name
+        from app.utils import filename_from_url
+        added = duplicates = 0
+        truncated = len(entries) > MAX_PLAYLIST_ENTRIES
+        for e in list(entries)[:MAX_PLAYLIST_ENTRIES]:
+            if self.find_duplicate(e.url) is not None:
+                duplicates += 1
+                continue
+            kind = task_kind_for_url(e.url)
+            ext = _P(filename_from_url(e.url)).suffix.lstrip(".")
+            if kind == "hls":
+                ext = "ts"
+            name = render_output_name(template, {
+                "title": e.title, "ext": ext,
+                "playlist_index": e.index,
+                "playlist_title": playlist_title})
+            self.add_task(url=e.url, name=name, kind=kind,
+                          note=note or "播放列表入队")
+            added += 1
+        return {"added": added, "duplicates": duplicates,
+                "truncated": truncated,
+                "total": min(len(entries), MAX_PLAYLIST_ENTRIES)}
+
     def import_tasks(self, data) -> dict:
         """导入任务清单：默认暂停状态导入，不擅自开始下载。"""
         items, skipped = parse_import(data)

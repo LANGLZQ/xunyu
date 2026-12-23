@@ -14,8 +14,9 @@
     如 AES-128、SAMPLE-AES）明确报错，不假装支持、不尝试解密
   - 直播流（无 EXT-X-ENDLIST）按「快照」处理：只下载抓取播放列表
     那一刻已有的分片，不持续追直播；状态消息会明确提示
-  - 只下载最高码率一路的音视频合流分片，不单独抓取 EXT-X-MEDIA
-    的独立音轨/字幕轨（多数点播源音视频已合流在同一分片里）
+  - 默认下载最高码率一路；v1.7 起可在「媒体解析」里选定变体流
+    （variant_uri），字幕轨（EXT-X-MEDIA TYPE=SUBTITLES）可单独
+    下载为外挂字幕；独立音轨仍不单独抓取/混流（无 ffmpeg 依赖）
   - 总大小未知时进度为不确定状态；master 含 BANDWIDTH 时用
     码率×时长估算总大小（仅供进度显示，完成时以真实大小为准）
 """
@@ -56,6 +57,38 @@ class Variant:
     uri: str
     bandwidth: int = 0
     resolution: str = ""
+    codecs: str = ""          # v1.7 CODECS，如 avc1.640028,mp4a.40.2
+    frame_rate: float = 0.0   # v1.7 FRAME-RATE
+    audio_group: str = ""     # v1.7 AUDIO 组 id
+    subtitles_group: str = ""  # v1.7 SUBTITLES 组 id
+    name: str = ""            # v1.7 NAME（部分源给的档位名）
+
+    @property
+    def width(self) -> int:
+        try:
+            return int(self.resolution.lower().split("x")[0])
+        except (ValueError, IndexError):
+            return 0
+
+    @property
+    def height(self) -> int:
+        try:
+            return int(self.resolution.lower().split("x")[1])
+        except (ValueError, IndexError):
+            return 0
+
+
+@dataclass
+class MediaTrack:
+    """EXT-X-MEDIA 独立轨（v1.7：字幕/音轨列举，字幕可单独下载）。"""
+    type: str = ""            # SUBTITLES / AUDIO / VIDEO / CLOSED-CAPTIONS
+    group_id: str = ""
+    name: str = ""
+    language: str = ""
+    uri: str = ""
+    default: bool = False
+    forced: bool = False
+    autoselect: bool = False
 
 
 @dataclass
@@ -114,11 +147,41 @@ def parse_master_playlist(text: str, base_url: str) -> list[Variant]:
                          pending.get("AVERAGE-BANDWIDTH") or 0)
             except ValueError:
                 bw = 0
+            try:
+                fps = float(pending.get("FRAME-RATE") or 0)
+            except ValueError:
+                fps = 0.0
             variants.append(Variant(
                 uri=urljoin(base_url, ln), bandwidth=bw,
-                resolution=pending.get("RESOLUTION", "")))
+                resolution=pending.get("RESOLUTION", ""),
+                codecs=pending.get("CODECS", ""), frame_rate=fps,
+                audio_group=pending.get("AUDIO", ""),
+                subtitles_group=pending.get("SUBTITLES", ""),
+                name=pending.get("NAME", "")))
             pending = None
     return variants
+
+
+def parse_media_tracks(text: str, base_url: str) -> list[MediaTrack]:
+    """从 master playlist 提取 EXT-X-MEDIA 独立轨（字幕/音轨等，v1.7）。"""
+    tracks: list[MediaTrack] = []
+    for raw in (text or "").splitlines():
+        ln = raw.strip()
+        if not ln.startswith("#EXT-X-MEDIA:"):
+            continue
+        attrs = _parse_attrs(ln.split(":", 1)[1])
+        uri = attrs.get("URI", "")
+        tracks.append(MediaTrack(
+            type=(attrs.get("TYPE") or "").upper(),
+            group_id=attrs.get("GROUP-ID", ""),
+            name=attrs.get("NAME", ""),
+            language=attrs.get("LANGUAGE", ""),
+            uri=urljoin(base_url, uri) if uri else "",
+            default=(attrs.get("DEFAULT") or "").upper() == "YES",
+            forced=(attrs.get("FORCED") or "").upper() == "YES",
+            autoselect=(attrs.get("AUTOSELECT") or "").upper() == "YES",
+        ))
+    return tracks
 
 
 def parse_media_playlist(text: str, base_url: str) -> MediaPlaylist:
@@ -199,8 +262,11 @@ class HlsDownloader:
         expected_sha256: str = "",
         progress_cb: Optional[Callable[[int, int, float], None]] = None,
         state_cb: Optional[Callable[[str, str], None]] = None,
+        variant_uri: str = "",
     ):
         self.url = url
+        # v1.7 用户选定的变体流地址；空=自动选最高码率（原行为）
+        self.variant_uri = (variant_uri or "").strip()
         self.save_dir = save_dir
         self.filename = filename
         self.file_path = file_path
@@ -280,7 +346,17 @@ class HlsDownloader:
                     "迅羽不会尝试解密")
             if not is_master_playlist(text):
                 return head, bandwidth
-            best = pick_best_variant(parse_master_playlist(text, final_url))
+            variants = parse_master_playlist(text, final_url)
+            best = None
+            if self.variant_uri:
+                best = next((v for v in variants
+                             if v.uri == self.variant_uri), None)
+                if best is None:
+                    raise HlsError(
+                        "选定的格式已不在播放列表里（源可能已更新），"
+                        "请重新解析格式后再下载")
+            else:
+                best = pick_best_variant(variants)
             if best is None:
                 raise HlsError("Master 播放列表里没有可用的码率分支")
             bandwidth = best.bandwidth or bandwidth
