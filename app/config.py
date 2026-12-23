@@ -42,6 +42,8 @@ DEFAULT_SETTINGS = {
     "notify_on_complete": "1",
     "close_to_tray": "0",
     "task_sort": "added_desc",
+    # v1.7 输出文件名模板（学 yt-dlp，媒体解析/播放列表入队时用）
+    "output_template": "%(title)s.%(ext)s",
     "ed2k_servers": "",
     # 各网盘 Cookie（设置页可维护；解析页按链接类型自动匹配）
     "quark_cookie": "",
