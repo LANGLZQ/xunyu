@@ -232,6 +232,11 @@ QListWidget::item {{
     padding: 0px;
     margin: 0px;
 }}
+QListWidget::item:selected {{
+    background: {c['accent_soft']};
+    color: {c['text']};
+    border-radius: 6px;
+}}
 QScrollBar:vertical {{
     background: transparent;
     width: 8px;
