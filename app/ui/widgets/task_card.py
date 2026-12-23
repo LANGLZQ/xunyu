@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.core.media import is_media
+from app.core.task_ops import task_file_state
 from app.utils import human_eta, human_size, human_speed
 
 STATUS_TEXT = {
@@ -181,8 +182,12 @@ class TaskCard(QFrame):
         self.badge.setText(self._badge_text())
 
         st = t.get("status", "queued")
-        color = STATUS_COLOR.get(st, "#86909C")
-        self.status_lbl.setText(STATUS_TEXT.get(st, st))
+        # v1.8 学 Motrix 2.6：已完成但成品被移走/删除时标注「文件缺失」，
+        # 任务记录保留，文件放回原路径自动恢复「已完成」
+        missing = task_file_state(t) == "missing"
+        color = "#FF7D00" if missing else STATUS_COLOR.get(st, "#86909C")
+        self.status_lbl.setText("文件缺失" if missing
+                                else STATUS_TEXT.get(st, st))
         r, g, b = (int(color[i:i + 2], 16) for i in (1, 3, 5))
         self.status_lbl.setStyleSheet(
             f"background:rgba({r},{g},{b},0.12);color:{color};"
@@ -202,7 +207,12 @@ class TaskCard(QFrame):
 
         limit_kbps = int(t.get("speed_limit_kbps") or 0)
         limit_text = f" · 限速 {limit_kbps} KB/s" if limit_kbps else ""
-        if st == "completed":
+        if st == "completed" and missing:
+            self.meta_lbl.setText(
+                f"成品文件不在原位置了：{t.get('file_path') or ''}"
+                "（放回原路径自动恢复，或移除任务重新下载）")
+            self.meta_lbl.setToolTip(t.get("file_path") or "")
+        elif st == "completed":
             sha_text = " · SHA-256 已验证" if t.get("sha256") else ""
             self.meta_lbl.setText(
                 f"共 {human_size(total or downloaded)} · 已完成{sha_text}")
@@ -253,5 +263,5 @@ class TaskCard(QFrame):
         self.btn_down.setVisible(reorderable)
         self.btn_limit.setVisible(st != "completed")
         self.btn_limit.setText(f"限速{limit_kbps}K" if limit_kbps else "限速")
-        self.btn_verify.setVisible(st == "completed" and bool(t.get("file_path")))
+        self.btn_verify.setVisible(st == "completed" and bool(t.get("file_path")) and not missing)
         self.btn_cancel.setText("移除" if st in ("completed", "failed", "paused") else "取消")
