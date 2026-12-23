@@ -178,6 +178,13 @@ class DownloadPage(QWidget):
         self.btn_batch.setCursor(Qt.PointingHandCursor)
         self.btn_batch.setToolTip("一次粘贴多条链接；支持 file[001-010].zip 通配符展开")
         self.btn_batch.clicked.connect(self._batch_dialog)
+        self.btn_media = QPushButton("媒体解析")
+        self.btn_media.setObjectName("Ghost")
+        self.btn_media.setCursor(Qt.PointingHandCursor)
+        self.btn_media.setToolTip(
+            "解析直链/.m3u8 的可选格式与字幕轨，或 m3u 播放列表批量入队；"
+            "只下载你有权下载的内容，不绕 DRM/付费墙")
+        self.btn_media.clicked.connect(lambda: self._media_dialog())
         self.btn_export = QPushButton("导出清单")
         self.btn_export.setObjectName("Ghost")
         self.btn_export.setCursor(Qt.PointingHandCursor)
@@ -189,6 +196,7 @@ class DownloadPage(QWidget):
         self.btn_import.setToolTip("导入迅羽导出的任务清单（以暂停状态导入，不擅自下载）")
         self.btn_import.clicked.connect(self._import_tasks)
         frow.addWidget(self.btn_batch)
+        frow.addWidget(self.btn_media)
         frow.addWidget(self.btn_export)
         frow.addWidget(self.btn_import)
         frow.addStretch(1)
@@ -355,6 +363,10 @@ class DownloadPage(QWidget):
     def _add_from_input(self) -> None:
         text = self.input.text().strip()
         if not text:
+            return
+        if text.lower().split("?")[0].endswith(".m3u"):
+            # v1.7 m3u 播放列表：去媒体解析里勾选条目批量入队
+            self._media_dialog(text)
             return
         kind = detect_kind(text)
         if kind in ("quark", "baidu", "aliyun", "xunlei", "p123"):
@@ -714,6 +726,14 @@ class DownloadPage(QWidget):
     def _on_verify_done(self, _tid: int, msg: str) -> None:
         self.show_clip_message(msg)
         self.refresh()
+
+    def _media_dialog(self, initial_url: str = "") -> None:
+        from app.ui.media_dialog import MediaDialog
+        dlg = MediaDialog(self.db, self.manager, self,
+                          initial_url=initial_url or self.input.text().strip())
+        if dlg.exec() == QDialog.Accepted:
+            self.input.clear()
+            self.refresh()
 
     def add_external(self, url: str, name: str = "", kind: str = "http") -> None:
         self.manager.add_task(url=url, name=name, kind=kind)
