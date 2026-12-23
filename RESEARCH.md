@@ -21,3 +21,43 @@
 - 浏览器扩展 / 视频嗅探 / JS 扩展 / 远程 Web 管理：涉及扩展商店分发或对外暴露服务与鉴权，单机版先用已有本地接口（127.0.0.1）替代。
 - 自动解压：用户已有小狗压缩工具，迅羽内重复实现只会臃肿；完成通知后用户自行解压。
 - 云离线下载：需账号与服务器，与「零账号、数据存本机」定位冲突。
+
+# 同类调研追加（v1.7.0，2026-12-22，媒体格式/字幕/播放列表/模板）
+
+原则不变：只学优点、代码自写守许可证（不抄代码/提取器），无广告/会员；
+只下载用户有权内容，不绕 DRM/付费墙/登录限制。
+
+| 同类 | 来源 | 抽到的优点 | 本轮落地 / 没做 |
+|---|---|---|---|
+| yt-dlp（重点） | https://devhints.io/yt-dlp ；https://man.archlinux.org/man/yt-dlp.1.txt | `-F` 先列格式（编号/分辨率/编码/大小）再 `-f` 选；`--list-subs/--write-subs/--sub-langs/--convert-subs srt`；播放列表 `--playlist-items 1-5,8` 与下载归档去重；输出模板 `%(title)s.%(ext)s`、`%(playlist_index)03d`；「只下载你有权下载的内容、尊重站点条款」 | 落地：下载页「媒体解析」列 HLS 变体流（分辨率/码率/编码/帧率）与直链信息后选定下载；字幕轨列举+勾选下载+vtt→srt；m3u 播放列表条目勾选入队+去重+上限；文件名模板（基础占位+补零+防穿越清洗）；CLI `-F/-f best\|worst\|720p\|编号/--list-subs/--write-subs/-o/-P/--playlist/--flat-playlist/--playlist-items`。没做：上千站点私有提取器、音视频分离流合并（需 ffmpeg）、嵌字幕/元数据、自动字幕——定位与依赖不符，不假装 |
+| youtube-dl | https://learnlinux.appsved.com/man/youtube-dl.html | `-F/-f/-o` 与字幕/播放列表的原始范式，模板字段设计 | 同上落地基础版；其站点提取器与后处理链没做（理由同 yt-dlp） |
+| gallery-dl | https://www.x-cmd.com/install/gallery-dl/ | 文件名/目录模板、下载归档（SQLite）防重复下载、批量 URL 文件 | 落地：模板 + 播放列表/任务去重（复用已有重复检测）。没做：图站提取器、浏览器 Cookie 提取、表达式过滤器（与下载定位/隐私不符） |
+| Streamlink | https://streamlink.github.io/cli/tutorial.html | 先列可用流（180p…1080p60，标 best/worst）再按名选择；HLS 变体解析 | 落地：格式列表按码率排序、最高一路标注、best/worst/720p 选择器。没做：直播持续追流/推给播放器（迅羽是下载工具，直播仍快照）、插件体系 |
+| Lux（原 annie） | https://raw.githubusercontent.com/iawia002/lux/master/README.md | `-i` 只看流列表（质量/容器/大小）、`-f` 选流、`-p` 播放列表+条目范围、字幕下载 | 落地：同上列举-选择-播放列表范围。没做：各站提取器、VIP 适配、ffmpeg 合并 |
+| N_m3u8DL-RE | https://github.com/nilaoda/n_m3u8dl-re/blob/HEAD/README.en.md | 解析清单后选轨（视频/音频/字幕，含分辨率/码率/语言）、保存名模式变量、m3u 频道列表 | 落地：HLS 变体+字幕轨选择、模板变量、m3u 条目解析。没做：DASH/MSS、解密（明确不做）、ffmpeg 混流、直播录制 |
+| you-get | https://topgit.dev/repo/soimort/you-get | `--info` 先列流再选、字幕存 SRT、播放列表 | 落地：同上。没做：站点抓取提取器、Cookie 登录抓取 |
+
+## 本轮没做及理由（诚实短板）
+- 不解析各视频站私有接口/网页提取器：直链与 HLS 播放列表之外的页面
+  链接（如视频站播放页）迅羽不会提取格式，请用站点允许的方式取得
+  直链/.m3u8 后再解析；不绕 DRM/付费墙/登录限制，加密 HLS 只列出
+  并标注、下载明确报错。
+- 独立音轨不单独下载/混流（无 ffmpeg 依赖）；字幕只做外挂下载与
+  vtt→srt 基础转换，不嵌字幕、不做 ASS/弹幕/自动翻译字幕。
+- 外挂字幕发现只探同名与常见语言后缀（.srt/.vtt/.zh/.en 等）的
+  HEAD 请求，服务器对不存在文件也返回 200 的可能误判（已排除 HTML）。
+- 播放列表只解析 m3u 条目（上限 500、去重），本地相对路径条目过滤；
+  不做频道/订阅增量更新。
+
+# 同类调研追加（v1.8.0，2026-12-23 早轮，归档/批量文件/缺失检测）
+
+原则不变：只学优点、代码自写守许可证，无广告/会员；不真用 BT 下
+外部文件、不做盗版网盘解析。
+
+| 同类 | 来源 | 抽到的优点 | 本轮落地 / 没做 |
+|---|---|---|---|
+| Motrix 2.6/2.7（2026-12-14/19） | https://github.com/agalwood/Motrix/releases | 已完成文件被移走标「缺失」保留记录、放回自动恢复、权限错误不算缺失；批量编号重命名+预览 | 落地：任务卡「文件缺失」标注；CLI --numbered（dry-run 预览）。没做：yt-dlp 视频页预览/ffmpeg 混流 |
+| yt-dlp（download-archive） | https://ytdlp.org/guides/yt-dlp-download-archive | 归档纯文本记已下、重跑只下新的、--break-on-existing、失败不入档 | 落地：CLI --download-archive 覆盖单条/播放列表/批量 + --break-on-existing。没做：站点提取器 |
+| aria2 1.37（input file/dry-run） | https://aria2.org/doc/ | -i 批量文件、缩进选项、Tab 镜像、--dry-run | 落地：CLI --batch-file/-a（out=/dir=/sha256=、上限 500、镜像只下第一个并标注、sha256 校验不符不入档）+ --dry-run。没做：多源镜像分片、JSON-RPC、Metalink |
+| Gopeed/qBittorrent/IDM/FDM/XDM/AB（复查） | 既有调研 | 批量/队列/限速/校验/托盘已在 v1.6 落地 | 无新增重复落地；种子文件选择/RSS/扩展仍路线图 |
+| 迅雷（复查） | 既有调研 | 离线云代下 | 仍不做：需账号会员，与零账号定位冲突 |

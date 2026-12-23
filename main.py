@@ -21,6 +21,12 @@ def _safe_port(value) -> int:
 
 
 def main() -> None:
+    # v1.7 命令行（学 yt-dlp）：带 -F/-f/--playlist 等参数时不启动 GUI，
+    # 也不需要 PySide6；无参数双击仍是原来的图形界面。
+    if len(sys.argv) > 1:
+        from app.cli import is_cli_invocation, main as cli_main
+        if is_cli_invocation(sys.argv[1:]):
+            sys.exit(cli_main(sys.argv[1:]))
     try:
         from PySide6.QtWidgets import QApplication
     except ImportError:

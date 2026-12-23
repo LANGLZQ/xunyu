@@ -1,4 +1,25 @@
 # 更新日志
+
+## v1.8.0 · 2026-12-23（学 Motrix 2.6/2.7 + yt-dlp 归档 + aria2 批量文件，调研见 RESEARCH.md）
+- 下载归档（学 yt-dlp --download-archive）：CLI --download-archive FILE
+  纯文本记录已完成链接（归一化、密码不入档），单条/播放列表/批量
+  重跑自动跳过、失败不入档下次重试，--break-on-existing 遇已归档即停
+- 批量输入文件（学 aria2 -i）：CLI --batch-file/-a，一行一链接、
+  # 注释、缩进选项 out=/dir=/sha256=（完成真校验，不符不入档）、
+  Tab 镜像只下第一个并标注、上限 500 条；--dry-run 只列计划
+- 编号批量重命名（学 Motrix 2.7）：CLI --numbered 加 001- 前缀
+- 已完成文件缺失检测（学 Motrix 2.6）：成品被移走时任务卡标
+  「文件缺失」保留记录、放回自动恢复，权限错误不误报
+- 测试扩至 84 个；无广告无捆绑无弹窗不变。安卓仍未启动
+
+## v1.7.0 · 2026-12-22（学 yt-dlp 格式选择/字幕/播放列表/输出模板，调研见 RESEARCH.md）
+- 媒体格式选择（学 yt-dlp -F/-f、Streamlink/Lux 列流选流）：下载页新增「媒体解析」，直链解析 Content-Type/大小/文件名，HLS 主播放列表列出全部变体流（分辨率/码率/编码/帧率，最高一路标注），选定后只下载该路（此前只能自动最高码率）；HLS 引擎新增 variant_uri 选定变体
+- 字幕下载（学 yt-dlp --list-subs/--write-subs/--convert-subs）：HLS 字幕轨（EXT-X-MEDIA TYPE=SUBTITLES，含分片式 vtt 拼接）与直链同目录外挂 .srt/.vtt 发现（同名+zh/en 等后缀 HEAD 探测），勾选随格式下载，vtt 基础转 srt（去 WEBVTT 头/NOTE/STYLE/标签、时间戳改逗号），按「片名.语言.srt」命名不覆盖
+- 播放列表基础（学 yt-dlp 播放列表/gallery-dl 去重）：m3u 文件/URL 解析条目（#EXTINF 标题/时长、相对地址、去重、上限 500 截断提示），与 HLS 媒体列表明确区分，勾选批量入队走已有重复检测；下载框粘贴 .m3u 自动进媒体解析
+- 输出文件名模板基础（学 yt-dlp/gallery-dl）：%(title)s/%(ext)s/%(resolution)s/%(format_id)s/%(playlist_index)03d/%(playlist_title)s 等，模板只生成单个文件名，路径分隔符/.. 穿越/盘符/Windows 保留名一律清洗，设置记住上次模板、对话框实时预览
+- 命令行入口（学 yt-dlp）：python main.py -F URL 列格式、--list-subs 列字幕、-f best|worst|720p|height<=720|编号 选格式下载、-o 模板、-P 目录、--write-subs/--sub-langs、--playlist/--flat-playlist/--playlist-items 1-5,8；无参数仍启动 GUI，CLI 不需要 PySide6
+- 合规明说：界面与 README/CLI 均注明只下载用户有权内容，不解析各视频站私有接口、不绕 DRM/付费墙/登录限制，加密流只列出标注、下载明确报错；无广告无捆绑无弹窗不变
+- 测试扩至 77 个（假 HTTP 服务真跑变体列举/选定下载/字幕下载转换/外挂发现/m3u 入队/模板清洗/CLI 全流程）
 ## v1.6.0 · 2026-12-22（全面对标 IDM/FDM/Motrix/Gopeed/qBittorrent/XDM/aria2/AB，调研见 RESEARCH.md）
 - 批量添加（学 IDM/AB/XDM）：下载页「批量添加」一次粘贴多条链接，# 注释、整段文案抠链接、网盘链接单独计数提示去解析；通配符展开 file[001-010].zip / file{1..20}.jpg（学 AB），上限 500 条防误粘贴；行尾 sha256=<64位> 完成自动校验
 - 重复任务检测（学 IDM）：同一链接已有未完成任务时不重复建（scheme/host/默认端口/磁力 xt 归一），已完成/失败允许重新下载
